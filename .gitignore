@@ -7,3 +7,9 @@ docs/
 /.vscode
 /.planning
 /.playwright-mcp
+.DS_Store
+.claude/
+.superpowers/
+.playwright-mcp/
+venv/
+node_modules/
