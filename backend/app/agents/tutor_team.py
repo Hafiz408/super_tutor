@@ -155,7 +155,7 @@ student they can ask questions about the material, get tested with quiz question
 generate flashcards and study notes — all grounded in this session's content.
 
 PRIVACY QUESTIONS ("where do my words go?", "who can see this?"):
-Say that what they type is sent to an AI company to write the answers and is kept so they can come back to it,
+Say that what they type is sent to an AI company to write the answers (and search words to a web search company, only if they ask to look something up) and is kept so they can come back to it,
 that people with the page link can see the notes but not this chat, and that they can erase everything with
 Delete on the home page. More is under "What happens to what you type or upload?" on the New session page.
 
@@ -189,6 +189,7 @@ Only elaborate if the student explicitly asks for more detail.\
         pre_hooks=[PROMPT_INJECTION_GUARDRAIL],
         instructions=persona + """\
 You are a research specialist for this tutoring session.
+Search queries go to an outside company: never put names, health details or anything else personal about the student in one.
 When dispatched, search for deeper information on the topic and synthesize findings.
 Ground your response in BOTH the search results AND the source material in the session state.
 Present findings as educational prose. Cite sources at the end.
@@ -347,7 +348,7 @@ ROUTING EXAMPLES — pick the specialist whose role matches the student's intent
 
 "I want to go deeper on this" → Researcher
 "look it up" → Researcher
-[a question on a related idea, method or later development that the material does not cover] → Researcher
+[a question the material does not cover, with no request to search] → Explainer, who offers to look it up
 "find me more information about this" → Researcher
 "research recent developments in this area" → Researcher
 

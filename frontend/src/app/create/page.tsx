@@ -317,7 +317,7 @@ function CreateForm() {
         <details className="text-sm text-zinc-700">
           <summary className="cursor-pointer font-medium">What happens to what you type or upload?</summary>
           <ul className="mt-2 pl-5 list-disc flex flex-col gap-1">
-            <li>We send it to an AI company, which writes your notes, cards and answers.</li>
+            <li>We send it to an AI company, which writes your notes, cards and answers. If you choose a topic, or ask the tutor to look something up, the search words also go to a web search company.</li>
             <li>We keep your material, notes and chats so you can come back to them. Anyone you give the page link to can see the notes, but not your chats.</li>
             <li>To erase everything, choose Delete next to it on the home page. Use the same device you made it on.</li>
             <li>Nobody is alerted about what you write. If you are worried about your safety, tell someone you trust or call your local emergency number.</li>
