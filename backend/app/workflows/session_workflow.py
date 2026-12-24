@@ -8,6 +8,7 @@ save_session() automatically persists session data to SQLite.
 Background execution is handled by run_workflow_background(), called from
 the async pipeline task in sessions.py after content extraction.
 """
+import asyncio
 import json
 import logging
 import re
@@ -16,6 +17,7 @@ import time
 from pydantic import BaseModel, ValidationError
 
 from agno.exceptions import InputCheckError
+from agno.run.base import RunStatus
 from agno.workflow import Workflow, Step
 from agno.workflow.condition import Condition
 from agno.workflow.parallel import Parallel
@@ -130,7 +132,7 @@ async def _generate_title(
     )
     try:
         logger.debug("Title generation start")
-        result = await agent.arun(text[:800], session_id=_child_session_id("title", session_id))
+        result = _checked(await agent.arun(text[:800], session_id=_child_session_id("title", session_id)))
         # Models sometimes add a comment below the title; keep only the title line.
         title = (result.content or "").strip().split("\n")[0].lstrip("# ").strip("\"'* ")
         if title and _is_valid_title(title):
@@ -159,6 +161,13 @@ def _child_session_id(kind: str, session_id: str) -> str | None:
     return f"{kind}:{session_id}" if session_id else None
 
 
+def _checked(result):
+    """Agno reports provider failures as ordinary content with an error status. Never store those."""
+    if result is not None and getattr(result, "status", None) == RunStatus.error:
+        raise RuntimeError(f"LLM API error: {str(result.content)[:500]}")
+    return result
+
+
 def _with_focus(content: str, focus_prompt: str) -> str:
     return f"Content:\n{content}\n\nFocus on: {focus_prompt}" if focus_prompt else f"Content:\n{content}"
 
@@ -167,6 +176,8 @@ def _parse_items(raw: str, model: type[BaseModel]) -> list[dict]:
     """Parse a JSON array from an agent, dropping malformed items the UI could not render."""
     raw = re.sub(r"^```(?:json)?\s*", "", raw.strip())
     raw = re.sub(r"\s*```$", "", raw)
+    # LaTeX written with single backslashes (\\sqrt, \\text) is invalid JSON, or silently becomes a tab.
+    raw = re.sub(r'(?<!\\)\\(?=[bft][a-zA-Z]{2}|[^"\\/bfnrtu])', r"\\\\", raw)
     items = json.loads(raw)
     if not isinstance(items, list):
         raise ValueError("Agent output is not a JSON array")
@@ -186,6 +197,16 @@ def _parse_items(raw: str, model: type[BaseModel]) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 async def research_step(step_input: StepInput, session_state: dict) -> StepOutput:
+    """Runs _research_step, recording why it failed (see notes_step)."""
+    session_state.pop("research_error", None)
+    try:
+        return await _research_step(step_input, session_state)
+    except Exception as e:
+        session_state["research_error"] = str(e)
+        raise
+
+
+async def _research_step(step_input: StepInput, session_state: dict) -> StepOutput:
     """
     Runs ResearchAgent for topic-mode sessions.
     Writes source_content and sources to session_state.
@@ -203,10 +224,10 @@ async def research_step(step_input: StepInput, session_state: dict) -> StepOutpu
     _t = time.perf_counter()
     try:
         focus_prompt = data.get("focus_prompt", "")
-        result = await agent.arun(
+        result = _checked(await agent.arun(
             f"{topic_description}\n\nFocus on: {focus_prompt}" if focus_prompt else topic_description,
             session_id=_child_session_id("research", session_id),
-        )
+        ))
     except InputCheckError as e:
         logger.warning("Prompt injection blocked in research_step — trigger=%s", e.check_trigger)
         raise RuntimeError(
@@ -287,7 +308,7 @@ async def _notes_step(step_input: StepInput, session_state: dict) -> StepOutput:
     else:
         # url or paste path — read from additional_data and persist for downstream steps
         source_content = data.get("source_content", "") or (step_input.get_input_as_string() or "")
-        source_content = clean_extracted_content(source_content, source_type="document")
+        source_content = await asyncio.to_thread(clean_extracted_content, source_content, source_type="document")
         session_state["source_content"] = source_content
         session_state["session_type"] = session_type  # persist url/paste so GET endpoint returns correct type
 
@@ -305,10 +326,10 @@ async def _notes_step(step_input: StepInput, session_state: dict) -> StepOutput:
     logger.info("notes step start — tutoring_type=%s", tutoring_type, extra={"session_id": session_id, "step": "notes"})
     _t = time.perf_counter()
     try:
-        notes_result = await notes_agent.arun(
+        notes_result = _checked(await notes_agent.arun(
             _with_focus(source_content, focus_prompt),
             session_id=_child_session_id("notes", session_id),
-        )
+        ))
     except InputCheckError as e:
         logger.warning("Prompt injection blocked in notes_step — trigger=%s", e.check_trigger)
         raise RuntimeError(
@@ -379,10 +400,10 @@ async def flashcards_step(step_input: StepInput, session_state: dict) -> StepOut
 
         agent = build_flashcard_agent(tutoring_type=tutoring_type, db=traces_db)
         focus_prompt = session_state.get("focus_prompt") or data.get("focus_prompt", "")
-        result = await agent.arun(
+        result = _checked(await agent.arun(
             _with_focus(source_content, focus_prompt),
             session_id=_child_session_id("flashcards", session_id),
-        )
+        ))
 
         if not result or not result.content:
             raise RuntimeError("FlashcardAgent returned empty output")
@@ -432,10 +453,10 @@ async def quiz_step(step_input: StepInput, session_state: dict) -> StepOutput:
 
         agent = build_quiz_agent(tutoring_type=tutoring_type, db=traces_db)
         focus_prompt = session_state.get("focus_prompt") or data.get("focus_prompt", "")
-        result = await agent.arun(
+        result = _checked(await agent.arun(
             _with_focus(source_content, focus_prompt),
             session_id=_child_session_id("quiz", session_id),
-        )
+        ))
 
         if not result or not result.content:
             raise RuntimeError("QuizAgent returned empty output")
@@ -484,7 +505,9 @@ async def title_step(step_input: StepInput, session_state: dict) -> StepOutput:
     except Exception:
         programmatic_title = "Study Session"
     try:
-        title = await _generate_title(source_content or notes, fallback=programmatic_title, db=traces_db, session_id=session_id)
+        # The opening of a page often covers one section; headings show what the whole thing is about.
+        headings = "\n".join(line for line in notes.splitlines() if line.startswith("#"))
+        title = await _generate_title(f"{source_content[:300]}\n{headings}"[:800], fallback=programmatic_title, db=traces_db, session_id=session_id)
         if not title or len(title.strip()) < 3:
             title = programmatic_title
     except Exception as e:
@@ -676,7 +699,9 @@ async def run_workflow_background(
                 session_id, list(state.keys()),
             )
             update_session_status(
-                session_id, "failed", *_user_facing_error(state.get("notes_error", ""))
+                session_id, "failed", *_user_facing_error(
+                    state.get("research_error") or state.get("notes_error", "")
+                )
             )
             return
 

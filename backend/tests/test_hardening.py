@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from agno.db.sqlite import SqliteDb
 from agno.models.openai import OpenAIChat
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from app.agents.guardrails import PROMPT_INJECTION_GUARDRAIL, TopicRelevanceGuardrail
@@ -34,6 +34,11 @@ def _workflow():
     return wf
 
 
+@pytest.fixture(autouse=True)
+def status_db(tmp_path, monkeypatch):
+    monkeypatch.setattr(session_status, "_db_path", lambda: str(tmp_path / "status.db"))
+
+
 def _events(response):
     return [line[7:] for line in response.text.splitlines() if line.startswith("event: ")]
 
@@ -58,7 +63,7 @@ def test_chat_stream_finishes_with_done():
         patch("app.routers.chat.build_chat_agent", return_value=agent),
     ):
         r = _app(chat.router, "/chat").post(
-            "/chat/stream", json={"message": "Where?", "session_id": "s1", "tutoring_type": "advanced"}
+            "/chat/stream", json={"message": "Where?", "session_id": "s1", "chat_reset_id": "a" * 32, "tutoring_type": "advanced"}
         )
     assert _events(r) == ["token", "done"]
 
@@ -73,7 +78,7 @@ def test_tutor_rate_limit_without_fallback_still_sends_error_event():
         patch("app.routers.tutor.get_fallback_model", return_value=None),
     ):
         r = _app(tutor.router, "/tutor").post(
-            "/tutor/s1/stream", json={"message": "hi", "session_id": "s1", "tutoring_type": "advanced"}
+            "/tutor/s1/stream", json={"message": "hi", "session_id": "s1", "tutor_reset_id": "a" * 32, "tutoring_type": "advanced"}
         )
     assert _events(r) == ["stream_start", "error"]
     assert "busy" in r.text
@@ -127,8 +132,7 @@ def test_tutor_uses_the_chosen_learning_style(persona, monkeypatch):
 
 
 @pytest.fixture()
-def stores(tmp_path, monkeypatch):
-    monkeypatch.setattr(session_status, "_db_path", lambda: str(tmp_path / "status.db"))
+def stores(tmp_path):
     db = SqliteDb(db_file=str(tmp_path / "t.db"))
     db._get_table("sessions", create_table_if_not_found=True)
     return db
@@ -187,6 +191,7 @@ def test_simultaneous_generation_keeps_both_results():
 
     with (
         patch.object(sessions, "_guard_session"),
+        patch.object(sessions, "purge_if_deleted"),
         patch.object(sessions, "build_session_workflow", return_value=Wf()),
         patch.object(sessions, "flashcards_step", step("flashcards", 0.01)),
         patch.object(sessions, "quiz_step", step("quiz", 0.05)),
@@ -206,3 +211,82 @@ def test_notes_failure_reason_reaches_the_user(stores, monkeypatch):
         tutoring_type="advanced", traces_db=stores,
     ))
     assert session_status.get_session_status("short")["error_kind"] == "content_too_short"
+
+
+def test_conversation_id_is_required():
+    """Without one, everyone who opened a shared link used to join the same conversation."""
+    for router, prefix, url in ((chat.router, "/chat", "/chat/stream"), (tutor.router, "/tutor", "/tutor/s1/stream")):
+        body = {"message": "hi", "session_id": "s1", "tutoring_type": "advanced"}
+        for extra in ({}, {"chat_reset_id": "v0", "tutor_reset_id": "v0"}):
+            assert _app(router, prefix).post(url, json={**body, **extra}).status_code == 422
+
+
+def test_provider_error_is_never_saved_as_content():
+    from agno.run.base import RunStatus
+    from app.workflows.session_workflow import _checked
+    with pytest.raises(RuntimeError):
+        _checked(SimpleNamespace(status=RunStatus.error, content="Your credit balance is too low to run this. " * 9))
+
+
+def test_row_written_after_delete_is_purged(stores):
+    _insert(stores, "chat:gone:abc")
+    session_status.create_session_status("kept")
+    _insert(stores, "chat:kept:abc")
+    session_status.purge_if_deleted(stores, "gone")
+    session_status.purge_if_deleted(stores, "kept")
+    assert _ids(stores) == {"chat:kept:abc"}
+
+
+def test_failed_session_does_not_keep_the_text(stores):
+    async def fail(**k):
+        _insert(stores, "notes:f1")
+        session_status.update_session_status("f1", "failed", "workflow_error", "x")
+
+    session_status.create_session_status("f1")
+    with patch.object(sessions, "run_workflow_background", fail):
+        asyncio.run(sessions._run_and_clean_up("f1", {"paste_text": "secret " * 20}, stores))
+    assert _ids(stores) == set()
+    assert session_status.get_session_status("f1")["status"] == "failed"
+
+
+def test_existing_quiz_is_returned_not_regenerated():
+    wf = MagicMock()
+    wf.get_session.return_value = SimpleNamespace(session_data={"session_state": {**STATE, "quiz": [{"q": 1}]}})
+    with (
+        patch.object(sessions, "_guard_session"),
+        patch.object(sessions, "build_session_workflow", return_value=wf),
+        patch.object(sessions, "quiz_step") as step,
+    ):
+        r = _app(sessions.router, "/sessions").post("/sessions/s/regenerate/quiz", json={"tutoring_type": "advanced"})
+    assert r.json() == {"quiz": [{"q": 1}]} and not step.called
+
+
+def test_body_limit_counts_undeclared_bytes():
+    from app.main import BodyLimitMiddleware
+    app = FastAPI()
+
+    @app.post("/")
+    async def read(request: Request):
+        return len(await request.body())
+
+    app.add_middleware(BodyLimitMiddleware, max_bytes=100)
+    client = TestClient(app)
+    assert client.post("/", content=b"x" * 50).json() == 50
+    assert client.post("/", content=b"x" * 200).status_code == 413
+    assert client.post("/", content=iter([b"x" * 60] * 5)).status_code == 413
+
+
+@pytest.mark.parametrize("provider", ["groq", "mistral", "openrouter"])
+def test_openai_client_is_never_pointed_at_openai_for_other_providers(provider):
+    from app.agents.model_factory import PROVIDER_BASE_URLS, _build_model
+    assert "openai.com" not in PROVIDER_BASE_URLS[provider]
+    with pytest.raises(ValueError):
+        _build_model("local", "m", "k")
+    assert _build_model("local", "m", "k", "http://localhost:1").base_url == "http://localhost:1"
+
+
+def test_single_backslash_latex_survives():
+    raw = r'[{"front": "$\sqrt{d_k}$ and $\text{softmax}$", "back": "$\\frac{a}{b}$\nnext \"line\""}]'
+    card = _parse_items(raw, Flashcard)[0]
+    assert card["front"] == r"$\sqrt{d_k}$ and $\text{softmax}$"
+    assert card["back"] == '$\\frac{a}{b}$\nnext "line"'

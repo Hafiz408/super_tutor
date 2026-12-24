@@ -116,7 +116,8 @@ def build_tutor_team(
 
     persona = (
         f"HOW TO SPEAK TO THIS STUDENT (applies to everything you write):\n"
-        f"{PERSONAS[tutoring_type]}{UNTRUSTED_SOURCE_RULE}\n\n"
+        f"{PERSONAS[tutoring_type]}{UNTRUSTED_SOURCE_RULE}\n"
+        f"Write equations as LaTeX between $ signs. Use only comparisons that are physically accurate.\n\n"
     )
     active_model = model if model is not None else get_model()
 

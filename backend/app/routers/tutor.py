@@ -13,6 +13,7 @@ from app.agents.tutor_team import build_tutor_team, is_rate_limit_error, TUTOR_T
 from app.agents.model_factory import get_fallback_model
 from app.dependencies import get_traces_db, limiter
 from app.config import get_settings
+from app.utils.session_status import purge_if_deleted
 from app.workflows.session_workflow import build_session_workflow
 
 logger = logging.getLogger("super_tutor.tutor")
@@ -162,5 +163,7 @@ async def tutor_stream(
                 else "Something went wrong. Please try again."
             )
             yield {"event": "error", "data": json.dumps({"error": message})}
+        finally:
+            purge_if_deleted(traces_db, session_id)
 
     return EventSourceResponse(event_generator())

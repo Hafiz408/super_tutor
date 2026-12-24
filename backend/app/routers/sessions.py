@@ -6,11 +6,11 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from sqlalchemy import text
 from agno.db.sqlite import SqliteDb
 from agno.workflow.types import StepInput
 
 from app.models.session import SessionRequest, TutoringType
+from app.extraction.document_extractor import soft_truncate
 from app.extraction.chain import extract_content, ExtractionError
 from app.workflows.session_workflow import (
     run_workflow_background,
@@ -26,6 +26,8 @@ from app.utils.session_status import (
     get_session_status,
     delete_session_status,
     delete_token_matches,
+    delete_session_rows,
+    purge_if_deleted,
 )
 
 logger = logging.getLogger("super_tutor.sessions")
@@ -48,7 +50,7 @@ def ensure_capacity() -> None:
 def start_pipeline(session_id: str, params: dict, traces_db: SqliteDb) -> dict:
     """Start generating in the background. Returns the response body for the creator."""
     delete_token = create_session_status(session_id)
-    task = asyncio.create_task(_run_session_pipeline(session_id, params, traces_db))
+    task = asyncio.create_task(_run_and_clean_up(session_id, params, traces_db))
     ACTIVE_TASKS.add(task)
     task.add_done_callback(ACTIVE_TASKS.discard)
     return {"session_id": session_id, "delete_token": delete_token}
@@ -126,7 +128,7 @@ async def _run_session_pipeline(
 
         elif paste_text:
             session_type = "paste"
-            content = paste_text
+            content, was_truncated = soft_truncate(paste_text)
             logger.debug(
                 "Paste input — session_id=%s chars=%d", session_id, len(content)
             )
@@ -155,7 +157,7 @@ async def _run_session_pipeline(
             )
             return
 
-        await asyncio.wait_for(run_workflow_background(
+        await run_workflow_background(
             session_id=session_id,
             session_type=session_type,
             source_content=content,
@@ -167,13 +169,8 @@ async def _run_session_pipeline(
             source=source,
             was_truncated=was_truncated,
             traces_db=traces_db,
-        ), timeout=PIPELINE_TIMEOUT_S)
-
-    except TimeoutError:
-        logger.error("Pipeline timed out — session_id=%s", session_id)
-        update_session_status(
-            session_id, "failed", "timeout", "This took too long. Please try again.",
         )
+
     except Exception:
         logger.error(
             "Pipeline unhandled error — session_id=%s", session_id, exc_info=True
@@ -186,6 +183,19 @@ async def _run_session_pipeline(
         # CancelledError from server shutdown — mark failed before propagating.
         update_session_status(session_id, "failed", "workflow_error", "The server restarted. Please try again.")
         raise
+
+
+async def _run_and_clean_up(session_id: str, params: dict, traces_db: SqliteDb) -> None:
+    try:
+        await asyncio.wait_for(_run_session_pipeline(session_id, params, traces_db), PIPELINE_TIMEOUT_S)
+    except TimeoutError:
+        logger.error("Pipeline timed out — session_id=%s", session_id)
+        update_session_status(session_id, "failed", "timeout", "This took too long. Please try again.")
+    finally:
+        status = get_session_status(session_id)
+        if status and status["status"] == "failed":
+            # Nobody can open a failed session, so don't keep the text they gave us.
+            delete_session_rows(traces_db, session_id)
 
 
 # ---------------------------------------------------------------------------
@@ -209,7 +219,7 @@ async def create_session(request: Request, body: SessionRequest, traces_db: Sqli
         bool(body.topic_description),
     )
 
-    if body.topic_description and len(body.topic_description.strip()) < 10:
+    if body.topic_description and len(body.topic_description.strip()) < 3:
         raise HTTPException(
             status_code=422,
             detail="Topic description is too short. Please describe what you want to learn.",
@@ -322,6 +332,10 @@ async def regenerate_section(request: Request, session_id: SessionId, section: s
             detail=f"Session '{session_id}' has no source content. Cannot regenerate.",
         )
 
+    if state.get(section):
+        # Already made, e.g. in another tab. Don't pay twice, or let a link's reader replace it.
+        return {section: state[section]}
+
     logger.info(
         "Generating %s — session_id=%s tutoring_type=%s",
         section, session_id, body.tutoring_type,
@@ -349,9 +363,11 @@ async def regenerate_section(request: Request, session_id: SessionId, section: s
     # so write into a fresh copy instead of the one loaded before the model call.
     latest = await asyncio.to_thread(wf.get_session, session_id=session_id)
     if latest is None:
+        purge_if_deleted(traces_db, session_id)
         raise HTTPException(status_code=404, detail="This session was deleted.")
     latest.session_data["session_state"][section] = new_items
     await wf.asave_session(session=latest)
+    purge_if_deleted(traces_db, session_id)
     logger.info(
         "Generation complete — session_id=%s section=%s count=%d",
         session_id, section, len(new_items),
@@ -384,18 +400,6 @@ async def delete_session(
     if status_row["status"] == "pending":
         # The running workflow would write its row back after we deleted it.
         raise HTTPException(status_code=409, detail="Session is still processing.")
-    await asyncio.to_thread(_delete_session_rows, traces_db, session_id)
+    # Status first: a reply still streaming checks it when it ends, and cleans up after itself.
     delete_session_status(session_id)
-
-
-def _delete_session_rows(traces_db: SqliteDb, session_id: str) -> None:
-    # Child rows are named "<kind>:<session_id>" or "<kind>:<session_id>:<reset_id>".
-    # instr() rather than LIKE: "_" is legal in an id and is a LIKE wildcard.
-    with traces_db.db_engine.begin() as conn:
-        conn.execute(
-            text(
-                f"DELETE FROM {traces_db.session_table_name} WHERE session_id = :id"
-                " OR instr(session_id || ':', ':' || :id || ':') > 0"
-            ),
-            {"id": session_id},
-        )
+    await asyncio.to_thread(delete_session_rows, traces_db, session_id)

@@ -42,17 +42,50 @@ def _public_ip(host: str, port: int) -> str:
     return str(min(ips, key=lambda ip: ip.version))
 
 
+class _DeadlineStream(httpcore.NetworkStream):
+    """Applies one deadline to the whole exchange; per-read timeouts let a server drip forever."""
+
+    def __init__(self, stream, deadline: float):
+        self._stream, self._deadline = stream, deadline
+
+    def _left(self, timeout):
+        left = self._deadline - time.monotonic()
+        if left <= 0:
+            raise httpcore.ReadTimeout("total deadline exceeded")
+        return left if timeout is None else min(left, timeout)
+
+    def read(self, max_bytes, timeout=None):
+        return self._stream.read(max_bytes, self._left(timeout))
+
+    def write(self, buffer, timeout=None):
+        self._stream.write(buffer, self._left(timeout))
+
+    def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        return _DeadlineStream(
+            self._stream.start_tls(ssl_context, server_hostname, self._left(timeout)), self._deadline
+        )
+
+    def close(self):
+        self._stream.close()
+
+    def get_extra_info(self, info):
+        return self._stream.get_extra_info(info)
+
+
 class _PublicOnlyBackend(httpcore.SyncBackend):
+    def __init__(self, deadline: float):
+        self._deadline = deadline
+
     def connect_tcp(self, host, port, **kwargs):
-        return super().connect_tcp(_public_ip(host, port), port, **kwargs)
+        return _DeadlineStream(super().connect_tcp(_public_ip(host, port), port, **kwargs), self._deadline)
 
 
 class _PublicOnlyTransport(httpx.HTTPTransport):
-    def __init__(self):
+    def __init__(self, deadline: float):
         super().__init__(trust_env=False)
         self._pool = httpcore.ConnectionPool(
             ssl_context=httpx.create_ssl_context(trust_env=False),
-            network_backend=_PublicOnlyBackend(),
+            network_backend=_PublicOnlyBackend(deadline),
         )
 
 
@@ -61,7 +94,7 @@ def safe_fetch(url: str) -> tuple[bytes, str]:
     deadline = time.monotonic() + TOTAL_TIMEOUT_S
     try:
         with httpx.Client(
-            transport=_PublicOnlyTransport(),
+            transport=_PublicOnlyTransport(deadline),
             trust_env=False,  # env proxies would bypass the address check
             follow_redirects=True,
             max_redirects=5,
@@ -78,7 +111,7 @@ def safe_fetch(url: str) -> tuple[bytes, str]:
             body = bytearray()
             for chunk in resp.iter_bytes():
                 body += chunk
-                if len(body) > MAX_BYTES or time.monotonic() > deadline:
+                if len(body) > MAX_BYTES:
                     raise FetchError("unreachable")
             return bytes(body), resp.headers.get("content-type", "").lower()
     except (BlockedAddressError, httpx.InvalidURL, httpx.UnsupportedProtocol) as e:

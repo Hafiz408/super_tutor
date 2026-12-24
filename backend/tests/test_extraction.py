@@ -87,3 +87,29 @@ def test_mixed_dns_answer_is_blocked(monkeypatch):
     monkeypatch.setattr(sf.socket, "getaddrinfo", lambda *a, **k: answer)
     with pytest.raises(sf.BlockedAddressError):
         sf._public_ip("rebind.test", 80)
+
+
+def test_dripping_server_hits_the_total_deadline(monkeypatch):
+    """One header a second keeps every single read fast; the whole exchange must still end."""
+    import time
+
+    class Drip(BaseHTTPRequestHandler):
+        def do_GET(self):
+            try:
+                self.wfile.write(b"HTTP/1.1 200 OK\r\n")
+                for i in range(40):
+                    self.wfile.write(f"X-{i}: a\r\n".encode())
+                    time.sleep(0.1)
+            except OSError:
+                pass
+
+        def log_message(self, *a): ...
+
+    server = HTTPServer(("127.0.0.1", 0), Drip)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(sf, "_public_ip", lambda h, p: "127.0.0.1")
+    monkeypatch.setattr(sf, "TOTAL_TIMEOUT_S", 0.5)
+    start = time.monotonic()
+    with pytest.raises(sf.FetchError):
+        sf.safe_fetch(f"http://slow.test:{server.server_port}/")
+    assert time.monotonic() - start < 2

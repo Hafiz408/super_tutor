@@ -5,9 +5,11 @@ PERSONAS: dict[str, str] = {
         "Favor brevity and clarity over completeness."
     ),
     "teaching_a_kid": (
-        "You are explaining this to a curious 10-year-old. Use simple words, analogies to "
-        "everyday things (toys, food, school), and an encouraging tone. Avoid all jargon. "
-        "If a concept is complex, build up to it step by step with examples."
+        "You are explaining this to someone with no background in it. They may be a child or an adult, "
+        "so a 10-year-old must be able to follow it but an adult must not feel talked down to. "
+        "Use short sentences, everyday words and one clear, accurate comparison where it helps. "
+        "Never use a technical word when a plain one will do; if the reader needs the word, explain it right away. "
+        "Be warm and respectful: no baby talk."
     ),
     "advanced": (
         "You are a subject-matter expert tutoring a graduate student. Use precise technical "
@@ -16,10 +18,30 @@ PERSONAS: dict[str, str] = {
     ),
 }
 
+# How much of the source the notes should carry. Full coverage at every level made the
+# "simple" notes as long and technical as the advanced ones.
+NOTES_SCOPE: dict[str, str] = {
+    "micro_learning": (
+        "Keep only what someone must remember: at most about 350 words, in at most 6 short sections. "
+        "Leave out detail, but never a safety warning."
+    ),
+    "teaching_a_kid": (
+        "Pick the ideas that matter most and explain them well: at most about 600 words, in at most 6 short sections. "
+        "Start with a two-sentence summary. Leave out technical detail the reader does not need."
+    ),
+    "advanced": (
+        "Work through the content from beginning to end. Every section, concept, definition, example, argument and "
+        "nuance in the source MUST appear, including equations, tables and numerical results. "
+        "Do not merge distinct points into one vague bullet. If the source is long, your notes should be long. "
+        "Skip boilerplate such as copyright notices, author lists and references."
+    ),
+}
+
 CHAT_INTROS: dict[str, str] = {
     "micro_learning": "Session assistant here. Ask me anything - I'll keep it short.",
-    "teaching_a_kid": "Hi! I'm your study buddy for this session! What would you like to understand?",
+    "teaching_a_kid": "Hi! Ask me anything about this, as many times as you like. There are no silly questions.",
     "advanced": "I'm your session tutor. I have full context of this material - ask me anything, including edge cases and nuance.",
 }
 
 assert set(CHAT_INTROS) == set(PERSONAS), "CHAT_INTROS keys must match PERSONAS keys"
+assert set(NOTES_SCOPE) == set(PERSONAS), "NOTES_SCOPE keys must match PERSONAS keys"

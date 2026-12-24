@@ -7,7 +7,7 @@ services:
     container_name: super_tutor-backend
     ports:
       - "8000:8000"
-      - "5679:5679"
+      - "127.0.0.1:5679:5679"
     volumes:
       - .:/app
       - /app/__pycache__

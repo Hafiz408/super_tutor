@@ -78,7 +78,7 @@ def extract_document(data: bytes, filename: str) -> tuple[str, bool]:
         )
 
     # Soft truncation before cleaning (truncation marker must survive cleaning)
-    truncated, was_truncated = _soft_truncate(raw)
+    truncated, was_truncated = soft_truncate(raw)
 
     return clean_extracted_content(truncated, source_type="document"), was_truncated
 
@@ -137,7 +137,7 @@ def _extract_docx(docx_bytes: bytes) -> str:
     return "\n\n".join(parts)
 
 
-def _soft_truncate(text: str) -> tuple[str, bool]:
+def soft_truncate(text: str) -> tuple[str, bool]:
     """Truncate text at the nearest paragraph or sentence boundary below the configured limit.
 
     Returns:

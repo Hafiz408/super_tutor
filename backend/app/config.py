@@ -27,8 +27,8 @@ class Settings(BaseSettings):
 
     # Concurrency limits
     max_concurrent_sessions: int = 20   # max background AI tasks running at once (returns 429 when exceeded)
-    rate_limit_sessions: str = "20/minute"   # per-IP limit for POST /sessions
-    rate_limit_chat: str = "60/minute"       # per-IP limit for POST /chat/stream
+    rate_limit_sessions: str = "10/minute"   # per-IP limit for POST /sessions
+    rate_limit_chat: str = "30/minute"       # per-IP limit for POST /chat/stream
     rate_limit_upload: str = "10/minute"     # per-IP limit for POST /sessions/upload
 
     # Upload
@@ -43,7 +43,7 @@ class Settings(BaseSettings):
 
     # Tutor
     tutor_history_window: int = 10               # past Team runs included in tutor context; override with TUTOR_HISTORY_WINDOW
-    rate_limit_tutor: str = "60/minute"          # per-IP limit for POST /tutor/{session_id}/stream
+    rate_limit_tutor: str = "30/minute"          # per-IP limit for POST /tutor/{session_id}/stream
     debug: bool = False                          # enable agno Team debug_mode; override with DEBUG=true
 
     # Agno control plane (/agents, /traces, GET+DELETE /sessions ...). These routes expose every

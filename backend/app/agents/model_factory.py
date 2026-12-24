@@ -9,7 +9,15 @@ logger = logging.getLogger("super_tutor.model_factory")
 _SDK_RETRIES = 2
 
 
-def _build_model(provider: str, model_id: str, api_key: str):
+# OpenAI-compatible endpoints for providers we call through the OpenAI client.
+PROVIDER_BASE_URLS = {
+    "groq": "https://api.groq.com/openai/v1",
+    "mistral": "https://api.mistral.ai/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+}
+
+
+def _build_model(provider: str, model_id: str, api_key: str, base_url: str = ""):
     if provider == "anthropic":
         from agno.models.anthropic import Claude
         # 8192 (agno default) cuts off notes for long documents mid-sentence.
@@ -22,15 +30,18 @@ def _build_model(provider: str, model_id: str, api_key: str):
             return Groq(id=model_id, api_key=api_key)
     elif provider == "openai":
         from agno.models.openai import OpenAIChat
-        return OpenAIChat(id=model_id, api_key=api_key, max_retries=_SDK_RETRIES)
+        return OpenAIChat(id=model_id, api_key=api_key, max_retries=_SDK_RETRIES, base_url=base_url or None)
     elif provider == "mistral":
         from agno.models.mistral import MistralChat
         return MistralChat(id=model_id, api_key=api_key)
     else:
         from agno.models.openai import OpenAIChat
         kwargs = dict(id=model_id, api_key=api_key, max_retries=_SDK_RETRIES)
-        if provider == "openrouter":
-            kwargs["base_url"] = "https://openrouter.ai/api/v1"
+        base_url = base_url or PROVIDER_BASE_URLS.get(provider, "")
+        if not base_url:
+            # The OpenAI client would silently send the student's content to api.openai.com.
+            raise ValueError(f"Unknown AGENT_PROVIDER '{provider}': set AGENT_BASE_URL")
+        kwargs["base_url"] = base_url
         return OpenAIChat(**kwargs)
 
 
@@ -40,7 +51,7 @@ def get_model():
     model_id = settings.agent_model
     api_key = settings.agent_api_key
     logger.debug("Model resolved: provider=%s model=%s", provider, model_id)
-    return _build_model(provider, model_id, api_key)
+    return _build_model(provider, model_id, api_key, settings.agent_base_url)
 
 
 def get_fallback_model():

@@ -15,6 +15,9 @@ import secrets
 import sqlite3
 from datetime import datetime, timezone
 
+from agno.db.sqlite import SqliteDb
+from sqlalchemy import text
+
 from app.config import get_settings
 
 logger = logging.getLogger("super_tutor.session_status")
@@ -151,3 +154,25 @@ def delete_token_matches(session_id: str, token: str) -> bool:
 def delete_session_status(session_id: str) -> None:
     with _get_conn(_db_path()) as conn:
         conn.execute("DELETE FROM session_status WHERE session_id=?", (session_id,))
+
+
+def delete_session_rows(traces_db: SqliteDb, session_id: str) -> None:
+    """Delete a session's content, conversations and agent runs."""
+    # Child rows are named "<kind>:<session_id>" or "<kind>:<session_id>:<reset_id>".
+    # instr() rather than LIKE: "_" is legal in an id and is a LIKE wildcard.
+    if traces_db._get_table("sessions") is None:
+        return
+    with traces_db.db_engine.begin() as conn:
+        conn.execute(
+            text(
+                f"DELETE FROM {traces_db.session_table_name} WHERE session_id = :id"
+                " OR instr(session_id || ':', ':' || :id || ':') > 0"
+            ),
+            {"id": session_id},
+        )
+
+
+def purge_if_deleted(traces_db: SqliteDb, session_id: str) -> None:
+    """Call after an AI run: it saves its row at the end, even if the session was deleted meanwhile."""
+    if get_session_status(session_id) is None:
+        delete_session_rows(traces_db, session_id)

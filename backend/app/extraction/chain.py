@@ -3,7 +3,7 @@ import logging
 from urllib.parse import urlsplit
 
 from app.extraction.cleaner import clean_extracted_content
-from app.extraction.document_extractor import DocumentExtractionError, extract_document
+from app.extraction.document_extractor import DocumentExtractionError, extract_document, soft_truncate
 from app.extraction.safe_fetch import FetchError, safe_fetch
 from app.extraction.trafilatura_extractor import extract_markdown
 
@@ -48,7 +48,7 @@ def _extract(url: str) -> tuple[str, bool]:
     if not text:
         kind = "paywall" if _is_paywall_domain(url) else "empty"
         raise ExtractionError(kind, _MESSAGES[kind])
-    return clean_extracted_content(text, source_type="url"), False
+    return soft_truncate(clean_extracted_content(text, source_type="url"))
 
 
 async def extract_content(url: str) -> tuple[str, bool]:

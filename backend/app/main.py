@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from dotenv import load_dotenv
 load_dotenv()  # Export .env vars into os.environ before any tool/client constructors run
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from slowapi import _rate_limit_exceeded_handler
@@ -72,6 +72,38 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+
+class BodyLimitMiddleware:
+    """Refuse oversized bodies while they arrive, before they are spooled to disk or parsed."""
+
+    def __init__(self, app, max_bytes: int):
+        self.app, self.max_bytes = app, max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        declared = dict(scope["headers"]).get(b"content-length", b"0")
+        if declared.isdigit() and int(declared) > self.max_bytes:
+            return await JSONResponse(
+                {"detail": {"error_kind": "file_too_large", "message": "That upload is too large."}}, 413
+            )(scope, receive, send)
+        seen = 0
+
+        async def counted():
+            nonlocal seen
+            message = await receive()
+            seen += len(message.get("body", b""))
+            if seen > self.max_bytes:  # no Content-Length, or a false one
+                raise HTTPException(413, "That upload is too large.")
+            return message
+
+        await self.app(scope, counted, send)
+
+
+# 1 MB on top of the file limit covers the multipart envelope. Added before CORS so that
+# CORS wraps it and browsers can read the 413.
+app.add_middleware(BodyLimitMiddleware, max_bytes=settings.upload_max_bytes + 1024 * 1024)
 
 # Attach limiter to app state so @limiter.limit decorators can find it
 app.state.limiter = limiter

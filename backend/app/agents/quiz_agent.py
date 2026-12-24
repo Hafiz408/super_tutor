@@ -31,6 +31,8 @@ Rules:
 - Exactly 4 options per question (the options array must have exactly 4 items)
 - answer_index is the 0-based index of the correct option
 - Spread the correct option evenly across positions 0-3
+- All four options must be plausible and similar in length and detail: the right one must not stand out
+- Write equations as LaTeX between single $ signs, with every backslash doubled so the JSON is valid
 - Generate 8-10 questions covering different concepts
 - Adapt vocabulary and difficulty to match your role above.""" + UNTRUSTED_SOURCE_RULE,
     )

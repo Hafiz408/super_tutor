@@ -110,20 +110,15 @@ class TopicRelevanceGuardrail(BaseGuardrail):
         """Build and cache the LLM client for classify calls."""
         from app.config import get_settings
         settings = get_settings()
-        provider = settings.agent_provider
+        provider = settings.agent_provider.lower()
         api_key = settings.agent_api_key
         if provider == "anthropic":
             import anthropic
             return anthropic.Anthropic(api_key=api_key)
         else:
             from openai import OpenAI
-            # Use explicit base_url if configured, otherwise derive from provider.
-            # Mistral uses an OpenAI-compatible endpoint at api.mistral.ai.
-            _PROVIDER_BASE_URLS = {
-                "mistral": "https://api.mistral.ai/v1",
-                "openrouter": "https://openrouter.ai/api/v1",
-            }
-            base_url = settings.agent_base_url or _PROVIDER_BASE_URLS.get(provider)
+            from app.agents.model_factory import PROVIDER_BASE_URLS
+            base_url = settings.agent_base_url or PROVIDER_BASE_URLS.get(provider)
             return OpenAI(api_key=api_key, base_url=base_url)
 
     def _classify(self, message: str) -> bool:
