@@ -21,18 +21,33 @@ Format exactly:
 [
   {{
     "question": "Question text",
-    "options": ["Option A", "Option B", "Option C", "Option D"],
-    "answer_index": 0,
-    "explanation": "One or two sentences on why the correct option is right"
+    "explanation": "One or two sentences on what the material says and why that settles it",
+    "correct": "The one right answer",
+    "wrong": ["Wrong answer", "Wrong answer", "Wrong answer"]
   }},
   ...
 ]
 Rules:
-- Exactly 4 options per question (the options array must have exactly 4 items)
-- answer_index is the 0-based index of the correct option
-- Spread the correct option evenly across positions 0-3
+- "correct" must agree with "explanation" and with the material, including every number, unit and condition
+- Exactly 3 items in "wrong", each clearly wrong according to the material
+- The four answers are shuffled before the student sees them: never write "all of the above", and never refer to an option by letter or position
+- Say nothing stronger than the material does
 - All four options must be plausible and similar in length and detail: the right one must not stand out
 - Write equations as LaTeX between single $ signs, with every backslash doubled so the JSON is valid
 - Generate 8-10 questions covering different concepts
 - Adapt vocabulary and difficulty to match your role above.""" + UNTRUSTED_SOURCE_RULE,
+    )
+
+
+def build_quiz_checker(db: SqliteDb | None = None) -> Agent:
+    """Answers the finished quiz from the material alone, to catch wrong answer keys."""
+    return Agent(
+        name="QuizChecker",
+        model=get_model(),
+        db=db,
+        enable_session_summaries=False,
+        instructions="""You check a quiz against study material.
+For each question, in order, decide which option the material supports, using only the material.
+Return ONLY a JSON array with one integer per question: the 0-based index of the right option,
+or -1 if none is right, more than one could be right, or the material does not settle it.""" + UNTRUSTED_SOURCE_RULE,
     )

@@ -27,13 +27,13 @@ from agno.agent import Agent
 
 from app.extraction.cleaner import clean_extracted_content
 from app.agents.flashcard_agent import build_flashcard_agent
-from app.agents.quiz_agent import build_quiz_agent
+from app.agents.quiz_agent import build_quiz_agent, build_quiz_checker
 from app.agents.model_factory import get_model
 from app.agents.notes_agent import build_notes_agent
 from app.agents.personas import CHAT_INTROS
 from app.agents.research_agent import build_research_agent
 from app.config import get_settings
-from app.models.session import Flashcard, QuizQuestion
+from app.models.session import Flashcard, QuizDraft
 
 logger = logging.getLogger("super_tutor.workflow")
 
@@ -168,6 +168,13 @@ def _checked(result):
     return result
 
 
+def _study_text(session_state: dict, data: dict, tutoring_type: str) -> str:
+    """What cards and quizzes are made from. Short notes leave things out on purpose, and
+    testing someone on what their notes never said is unfair, so those styles use the notes."""
+    source = session_state.get("source_content", "") or data.get("source_content", "")
+    return source if tutoring_type == "advanced" else session_state.get("notes", "") or source
+
+
 def _with_focus(content: str, focus_prompt: str) -> str:
     return f"Content:\n{content}\n\nFocus on: {focus_prompt}" if focus_prompt else f"Content:\n{content}"
 
@@ -276,7 +283,7 @@ async def _research_step(step_input: StepInput, session_state: dict) -> StepOutp
 # ---------------------------------------------------------------------------
 
 async def notes_step(step_input: StepInput, session_state: dict) -> StepOutput:
-    """Runs _notes_step, recording why it failed: Parallel logs a step's exception but drops it."""
+    """Runs _notes_step, recording why it failed so the runner can tell the student."""
     session_state.pop("notes_error", None)
     try:
         return await _notes_step(step_input, session_state)
@@ -388,9 +395,7 @@ async def flashcards_step(step_input: StepInput, session_state: dict) -> StepOut
     session_id = data.get("session_id", "")
     traces_db = data.get("db") or data.get("traces_db")
     tutoring_type = data.get("tutoring_type", "advanced")
-    # Prefer session_state (set by research_step for topic sessions); fall back to
-    # additional_data for url/paste sessions where notes_step may run in parallel.
-    source_content = session_state.get("source_content", "") or data.get("source_content", "")
+    source_content = _study_text(session_state, data, tutoring_type)
 
     logger.info("flashcards step start", extra={"session_id": session_id, "step": "flashcards"})
 
@@ -431,6 +436,29 @@ async def flashcards_step(step_input: StepInput, session_state: dict) -> StepOut
 # quiz_step executor
 # ---------------------------------------------------------------------------
 
+async def _drop_disputed(quiz: list[dict], material: str, session_id: str, db: SqliteDb | None) -> list[dict]:
+    """Have a second pass answer the quiz blind; drop questions where it disagrees with the key."""
+    shown = [{"question": q["question"], "options": q["options"]} for q in quiz]
+    try:
+        result = _checked(await build_quiz_checker(db).arun(
+            f"Material:\n{material}\n\nQuiz:\n{json.dumps(shown, ensure_ascii=False)}",
+            session_id=_child_session_id("quizcheck", session_id),
+        ))
+        verdicts = json.loads(re.search(r"\[[-\d,\s]*\]", result.content)[0])
+        if len(verdicts) != len(quiz):
+            raise ValueError(f"{len(verdicts)} verdicts for {len(quiz)} questions")
+    except Exception as e:
+        # The answers were written as text next to their explanation, so the quiz is still usable.
+        logger.warning("Quiz check unavailable: %s", e, extra={"session_id": session_id, "step": "quiz"})
+        return quiz
+    kept = [q for q, v in zip(quiz, verdicts) if v == q["answer_index"]]
+    if len(kept) < len(quiz):
+        logger.warning("Quiz check dropped %d of %d questions", len(quiz) - len(kept), len(quiz))
+    if not kept:
+        raise RuntimeError("Quiz failed its answer check")
+    return kept
+
+
 async def quiz_step(step_input: StepInput, session_state: dict) -> StepOutput:
     """
     Generates quiz questions from source_content in session_state.
@@ -441,9 +469,7 @@ async def quiz_step(step_input: StepInput, session_state: dict) -> StepOutput:
     session_id = data.get("session_id", "")
     traces_db = data.get("db") or data.get("traces_db")
     tutoring_type = data.get("tutoring_type", "advanced")
-    # Prefer session_state (set by research_step for topic sessions); fall back to
-    # additional_data for url/paste sessions where notes_step may run in parallel.
-    source_content = session_state.get("source_content", "") or data.get("source_content", "")
+    source_content = _study_text(session_state, data, tutoring_type)
 
     logger.info("quiz step start", extra={"session_id": session_id, "step": "quiz"})
 
@@ -461,7 +487,9 @@ async def quiz_step(step_input: StepInput, session_state: dict) -> StepOutput:
         if not result or not result.content:
             raise RuntimeError("QuizAgent returned empty output")
 
-        quiz = _parse_items(result.content, QuizQuestion)[:_MAX_QUIZ]
+        drafts = _parse_items(result.content, QuizDraft)[:_MAX_QUIZ]
+        quiz = [QuizDraft(**d).shuffled().model_dump() for d in drafts]
+        quiz = await _drop_disputed(quiz, source_content, session_id, traces_db)
         session_state["quiz"] = quiz
         logger.info("quiz step done — count=%d", len(quiz), extra={"session_id": session_id, "step": "quiz"})
         return StepOutput(content=json.dumps(quiz))
@@ -558,8 +586,8 @@ def build_session_workflow(
 
     Pipeline:
         research (Condition: topic sessions only)
+        → notes (always, fatal on error)
         → Parallel(
-            notes (always, fatal on error),
             flashcards (Condition: if opted in, non-fatal),
             quiz (Condition: if opted in, non-fatal),
           )
@@ -584,8 +612,8 @@ def build_session_workflow(
                 evaluator=_is_topic_session,
                 steps=[Step(name="research", executor=research_step, on_error="fail", max_retries=step_retries)],
             ),
+            Step(name="notes", executor=notes_step, on_error="fail", max_retries=step_retries),
             Parallel(
-                Step(name="notes", executor=notes_step, on_error="fail", max_retries=step_retries),
                 Condition(
                     name="flashcards",
                     description="Generate flashcards if opted in",
@@ -599,7 +627,7 @@ def build_session_workflow(
                     steps=[Step(name="quiz", executor=quiz_step, max_retries=step_retries)],
                 ),
                 name="content_generation",
-                description="Generate notes, flashcards, and quiz concurrently",
+                description="Generate flashcards and quiz concurrently from the notes",
             ),
             Step(name="title", executor=title_step),
         ],

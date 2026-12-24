@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from app.agents.guardrails import PROMPT_INJECTION_GUARDRAIL, TopicRelevanceGuardrail
 from app.agents.personas import PERSONAS
 from app.dependencies import get_traces_db
-from app.models.session import Flashcard, QuizQuestion
+from app.models.session import Flashcard, QuizDraft
 from app.routers import chat, sessions, tutor
 from app.utils import session_status
 from app.workflows.session_workflow import _looks_like_llm_error, _parse_items, _user_facing_error
@@ -109,9 +109,9 @@ def test_notes_that_mention_http_errors_are_not_treated_as_failures():
 
 
 def test_malformed_items_are_dropped():
-    good = {"question": "Q", "options": list("abcd"), "answer_index": 3}
-    raw = json.dumps([good, {**good, "answer_index": 4}, {**good, "options": ["a"]}, "junk"])
-    assert [q["answer_index"] for q in _parse_items(f"```json\n{raw}\n```", QuizQuestion)] == [3]
+    good = {"question": "Q", "correct": "a", "wrong": list("bcd")}
+    raw = json.dumps([good, {**good, "wrong": ["b"]}, {**good, "wrong": ["A ", "b", "c"]}, "junk"])
+    assert [q["correct"] for q in _parse_items(f"```json\n{raw}\n```", QuizDraft)] == ["a"]
     with pytest.raises(ValueError):
         _parse_items('[{"front": "only"}]', Flashcard)
 
@@ -295,3 +295,31 @@ def test_single_backslash_latex_survives():
     card = _parse_items(raw, Flashcard)[0]
     assert card["front"] == r"$\sqrt{d_k}$ and $\text{softmax}$"
     assert card["back"] == '$\\frac{a}{b}$\nnext "line"'
+
+
+def test_short_styles_are_quizzed_on_their_notes():
+    from app.workflows.session_workflow import _study_text
+    state = {"notes": "short notes", "source_content": "full source"}
+    assert _study_text(state, {}, "teaching_a_kid") == "short notes"
+    assert _study_text(state, {}, "advanced") == "full source"
+    assert _study_text({}, {"source_content": "raw"}, "micro_learning") == "raw"
+
+
+def test_answer_key_follows_the_correct_text_through_the_shuffle():
+    draft = QuizDraft(question="Systolic?", correct="90 or less", wrong=["80 or less", "100", "110"])
+    shuffled = [draft.shuffled() for _ in range(60)]
+    assert all(q.options[q.answer_index] == "90 or less" for q in shuffled)
+    assert {q.answer_index for q in shuffled} == {0, 1, 2, 3}
+
+
+@pytest.mark.parametrize("reply,kept", [("[1, 0]", [0]), ("```json\n[1, -1]\n```", [0]), ("[1]", [0, 1]), ("sorry", [0, 1])])
+def test_questions_the_checker_disputes_are_dropped(reply, kept):
+    from app.workflows import session_workflow as sw
+    quiz = [{"question": str(i), "options": list("abcd"), "answer_index": k} for i, k in enumerate((1, 2))]
+
+    async def arun(*a, **k):
+        return SimpleNamespace(content=reply)
+
+    with patch.object(sw, "build_quiz_checker", return_value=SimpleNamespace(arun=arun)):
+        out = asyncio.run(sw._drop_disputed(quiz, "material", "s", None))
+    assert [int(q["question"]) for q in out] == kept

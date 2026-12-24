@@ -1,3 +1,4 @@
+import random
 from pydantic import BaseModel, Field, HttpUrl, model_validator
 from typing import Optional, List, Literal
 
@@ -35,6 +36,31 @@ class QuizQuestion(BaseModel):
     options: List[str] = Field(min_length=4, max_length=4)
     answer_index: int = Field(ge=0, le=3)  # index into options
     explanation: str = ""    # why the answer is right; empty for quizzes made before this existed
+
+
+class QuizDraft(BaseModel):
+    """What the model writes. It names the right answer in words: asked for a position instead,
+    it sometimes points at the wrong one and the student is taught an error."""
+    question: str = Field(min_length=1)
+    explanation: str = ""
+    correct: str = Field(min_length=1)
+    wrong: List[str] = Field(min_length=3, max_length=3)
+
+    @model_validator(mode="after")
+    def options_differ(self) -> "QuizDraft":
+        if len({o.strip().lower() for o in (self.correct, *self.wrong)}) != 4:
+            raise ValueError("options must be different")
+        return self
+
+    def shuffled(self) -> QuizQuestion:
+        options = [self.correct, *self.wrong]
+        random.shuffle(options)
+        return QuizQuestion(
+            question=self.question,
+            options=options,
+            answer_index=options.index(self.correct),
+            explanation=self.explanation,
+        )
 
 
 class SessionResult(BaseModel):

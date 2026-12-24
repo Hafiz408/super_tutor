@@ -21,7 +21,10 @@ You are producing study notes from the provided content.
 {NOTES_SCOPE[tutoring_type]}
 
 **Accuracy:**
-- Only state what the source supports. If the source contradicts itself or is missing something, say so briefly.
+- Only state what the source supports, in terms no stronger than the source uses.
+- Report a contradiction only when the source gives two different values for the same thing. Different thresholds for different situations or actions are not a contradiction: give each with its own condition.
+- Include every threshold the source lists, in the list it belongs to, even if another part of the source omits it.
+- Keep statements that limit what the material is for, such as "does not replace local policy".
 - Keep qualifiers that affect safety, such as "talk to your doctor before stopping".
 - Never shorten a list of warning signs or emergency steps.
 

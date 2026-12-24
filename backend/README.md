@@ -196,12 +196,14 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    A[research\ntopic sessions only] --> P{{in parallel}}
-    P --> N[notes\nrequired]
+    A[research\ntopic sessions only] --> N[notes\nrequired]
+    N --> P{{in parallel}}
     P --> F[flashcards\nif requested]
     P --> Q[quiz\nif requested]
-    N & F & Q --> T[title]
+    F & Q --> T[title]
 ```
+
+Cards and quizzes are made from the notes, except in the `advanced` style, which uses the full source.
 
 Failures in research or notes fail the session; `_user_facing_error()` turns the reason into a message the student can act on, and the details go to the log only (or to the client when `DEBUG=true`). A failed session's text is deleted.
 

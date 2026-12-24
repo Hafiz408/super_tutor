@@ -662,13 +662,13 @@ class TestFlashcardsStep:
 GOOD_QUIZ = json.dumps([
     {
         "question": "What is photosynthesis?",
-        "options": ["Option A", "Option B", "Option C", "Option D"],
-        "answer_index": 0,
+        "correct": "Option A",
+        "wrong": ["Option B", "Option C", "Option D"],
     },
     {
         "question": "What is mitosis?",
-        "options": ["Option A", "Option B", "Option C", "Option D"],
-        "answer_index": 2,
+        "correct": "Option A",
+        "wrong": ["Option B", "Option C", "Option D"],
     },
 ])
 
