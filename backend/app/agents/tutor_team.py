@@ -293,6 +293,10 @@ Do NOT generate flashcards or quiz questions — only suggest them.\
         add_session_state_to_context=True,
         add_history_to_context=True,
         num_history_runs=get_settings().tutor_history_window,
+        # Specialists answer the student, so they need the conversation too. Otherwise memory
+        # depends on the coordinator choosing to restate it.
+        add_team_history_to_members=True,
+        num_team_history_runs=get_settings().tutor_history_window,
         enable_session_summaries=False,
         stream_member_events=True,
         debug_mode=get_settings().debug,
