@@ -238,7 +238,7 @@ class TestResearchStepCallsBuilderCorrectly:
             from app.workflows.session_workflow import research_step
             await research_step(step_input, session_state)
 
-        mock_agent.arun.assert_called_once_with(topic)
+        assert mock_agent.arun.call_args.args == (topic,)
 
 
 # ---------------------------------------------------------------------------

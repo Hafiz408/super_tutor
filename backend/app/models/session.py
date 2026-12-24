@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field, HttpUrl, model_validator
 from typing import Optional, List, Literal
 
 
@@ -18,16 +18,23 @@ class SessionRequest(BaseModel):
 
     model_config = {"str_strip_whitespace": True}
 
+    @model_validator(mode="after")
+    def exactly_one_source(self) -> "SessionRequest":
+        if sum(map(bool, (self.url, self.paste_text, self.topic_description))) != 1:
+            raise ValueError("Provide exactly one of: url, paste_text, topic_description")
+        return self
+
 
 class Flashcard(BaseModel):
-    front: str
-    back: str
+    front: str = Field(min_length=1)
+    back: str = Field(min_length=1)
 
 
 class QuizQuestion(BaseModel):
     question: str
-    options: List[str]      # exactly 4 options
-    answer_index: int        # 0-3, index into options
+    options: List[str] = Field(min_length=4, max_length=4)
+    answer_index: int = Field(ge=0, le=3)  # index into options
+    explanation: str = ""    # why the answer is right; empty for quizzes made before this existed
 
 
 class SessionResult(BaseModel):

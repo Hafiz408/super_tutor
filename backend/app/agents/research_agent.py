@@ -10,7 +10,7 @@ from agno.db.sqlite import SqliteDb
 from agno.exceptions import InputCheckError
 from agno.tools.tavily import TavilyTools
 
-from app.agents.guardrails import PROMPT_INJECTION_GUARDRAIL, validate_substantive_output
+from app.agents.guardrails import PROMPT_INJECTION_GUARDRAIL, UNTRUSTED_SOURCE_RULE, validate_substantive_output
 from app.agents.model_factory import get_model
 
 logger = logging.getLogger("super_tutor.research")
@@ -47,7 +47,7 @@ Return ONLY valid JSON with exactly two keys (no markdown fences, no explanation
 Rules:
 - content must be comprehensive educational prose covering the topic in depth
 - sources must be an array of 1-2 URL strings from your searches
-- Return ONLY valid JSON, no markdown fences, no explanation""",
+- Return ONLY valid JSON, no markdown fences, no explanation""" + UNTRUSTED_SOURCE_RULE,
     )
 
 

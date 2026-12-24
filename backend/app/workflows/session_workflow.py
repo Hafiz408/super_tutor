@@ -13,6 +13,8 @@ import logging
 import re
 import time
 
+from pydantic import BaseModel, ValidationError
+
 from agno.exceptions import InputCheckError
 from agno.workflow import Workflow, Step
 from agno.workflow.condition import Condition
@@ -29,6 +31,7 @@ from app.agents.notes_agent import build_notes_agent
 from app.agents.personas import CHAT_INTROS
 from app.agents.research_agent import build_research_agent
 from app.config import get_settings
+from app.models.session import Flashcard, QuizQuestion
 
 logger = logging.getLogger("super_tutor.workflow")
 
@@ -86,6 +89,10 @@ _LLM_ERROR_SUBSTRINGS = (
 def _looks_like_llm_error(text: str) -> bool:
     """Return True if text appears to be a provider error string rather than real content."""
     lower = text.strip().lower()
+    # Provider errors are short and unformatted. Real notes on law, security or HTTP
+    # legitimately contain words like "unauthorized" and "status 401".
+    if len(lower) > 1000 or lower.startswith("#"):
+        return False
     if lower.startswith('{"error":') and '"message"' in lower:
         return True
     return any(s in lower for s in _LLM_ERROR_SUBSTRINGS)
@@ -109,7 +116,9 @@ def _is_valid_title(title: str) -> bool:
     return True
 
 
-async def _generate_title(text: str, fallback: str = "", db: SqliteDb | None = None) -> str:
+async def _generate_title(
+    text: str, fallback: str = "", db: SqliteDb | None = None, session_id: str = ""
+) -> str:
     """Ask the AI for a concise 3-5 word title. Falls back to fallback (truncated) or _extract_title on failure."""
     agent = Agent(
         model=get_model(),
@@ -121,7 +130,7 @@ async def _generate_title(text: str, fallback: str = "", db: SqliteDb | None = N
     )
     try:
         logger.debug("Title generation start")
-        result = await agent.arun(text[:800])
+        result = await agent.arun(text[:800], session_id=_child_session_id("title", session_id))
         title = (result.content or "").strip().strip('"').strip("'")
         if title and _is_valid_title(title):
             logger.debug("Title generation done — title=%r", title)
@@ -142,6 +151,33 @@ def _parse_json_safe(raw: str, fallback: list) -> list:
         return json.loads(cleaned)
     except (json.JSONDecodeError, ValueError):
         return fallback
+
+
+def _child_session_id(kind: str, session_id: str) -> str | None:
+    """Row id for an agent run, tied to its session so DELETE /sessions/{id} can find it."""
+    return f"{kind}:{session_id}" if session_id else None
+
+
+def _with_focus(content: str, focus_prompt: str) -> str:
+    return f"Content:\n{content}\n\nFocus on: {focus_prompt}" if focus_prompt else f"Content:\n{content}"
+
+
+def _parse_items(raw: str, model: type[BaseModel]) -> list[dict]:
+    """Parse a JSON array from an agent, dropping malformed items the UI could not render."""
+    raw = re.sub(r"^```(?:json)?\s*", "", raw.strip())
+    raw = re.sub(r"\s*```$", "", raw)
+    items = json.loads(raw)
+    if not isinstance(items, list):
+        raise ValueError("Agent output is not a JSON array")
+    valid = []
+    for item in items:
+        try:
+            valid.append(model.model_validate(item).model_dump())
+        except ValidationError:
+            logger.warning("Dropped malformed %s", model.__name__)
+    if not valid:
+        raise ValueError(f"No valid {model.__name__} in agent output")
+    return valid
 
 
 # ---------------------------------------------------------------------------
@@ -165,7 +201,11 @@ async def research_step(step_input: StepInput, session_state: dict) -> StepOutpu
     logger.info("research step start — topic=%.80s", topic_description, extra={"session_id": session_id, "step": "research"})
     _t = time.perf_counter()
     try:
-        result = await agent.arun(topic_description)
+        focus_prompt = data.get("focus_prompt", "")
+        result = await agent.arun(
+            f"{topic_description}\n\nFocus on: {focus_prompt}" if focus_prompt else topic_description,
+            session_id=_child_session_id("research", session_id),
+        )
     except InputCheckError as e:
         logger.warning("Prompt injection blocked in research_step — trigger=%s", e.check_trigger)
         raise RuntimeError(
@@ -248,17 +288,16 @@ async def notes_step(step_input: StepInput, session_state: dict) -> StepOutput:
             "Please provide more content."
         )
 
-    input_text = (
-        f"Content:\n{source_content}\n\nFocus on: {focus_prompt}"
-        if focus_prompt
-        else f"Content:\n{source_content}"
-    )
+    session_state["focus_prompt"] = focus_prompt  # reused when flashcards/quiz are generated later
 
     notes_agent = build_notes_agent(tutoring_type, db=traces_db)
     logger.info("notes step start — tutoring_type=%s", tutoring_type, extra={"session_id": session_id, "step": "notes"})
     _t = time.perf_counter()
     try:
-        notes_result = await notes_agent.arun(input_text)
+        notes_result = await notes_agent.arun(
+            _with_focus(source_content, focus_prompt),
+            session_id=_child_session_id("notes", session_id),
+        )
     except InputCheckError as e:
         logger.warning("Prompt injection blocked in notes_step — trigger=%s", e.check_trigger)
         raise RuntimeError(
@@ -328,21 +367,16 @@ async def flashcards_step(step_input: StepInput, session_state: dict) -> StepOut
             raise RuntimeError("No source_content in session_state for flashcards_step")
 
         agent = build_flashcard_agent(tutoring_type=tutoring_type, db=traces_db)
-        result = await agent.arun(source_content)
+        focus_prompt = session_state.get("focus_prompt") or data.get("focus_prompt", "")
+        result = await agent.arun(
+            _with_focus(source_content, focus_prompt),
+            session_id=_child_session_id("flashcards", session_id),
+        )
 
         if not result or not result.content:
             raise RuntimeError("FlashcardAgent returned empty output")
 
-        # Parse JSON — strip markdown fences first
-        raw = result.content.strip()
-        raw = re.sub(r"^```(?:json)?\s*", "", raw)
-        raw = re.sub(r"\s*```$", "", raw)
-        flashcards = json.loads(raw)
-
-        if not isinstance(flashcards, list):
-            raise ValueError("FlashcardAgent output is not a JSON array")
-
-        flashcards = flashcards[:_MAX_FLASHCARDS]
+        flashcards = _parse_items(result.content, Flashcard)[:_MAX_FLASHCARDS]
         session_state["flashcards"] = flashcards
         logger.info("flashcards step done — count=%d", len(flashcards), extra={"session_id": session_id, "step": "flashcards"})
         return StepOutput(content=json.dumps(flashcards))
@@ -386,21 +420,16 @@ async def quiz_step(step_input: StepInput, session_state: dict) -> StepOutput:
             raise RuntimeError("No source_content in session_state for quiz_step")
 
         agent = build_quiz_agent(tutoring_type=tutoring_type, db=traces_db)
-        result = await agent.arun(source_content)
+        focus_prompt = session_state.get("focus_prompt") or data.get("focus_prompt", "")
+        result = await agent.arun(
+            _with_focus(source_content, focus_prompt),
+            session_id=_child_session_id("quiz", session_id),
+        )
 
         if not result or not result.content:
             raise RuntimeError("QuizAgent returned empty output")
 
-        # Parse JSON — strip markdown fences first
-        raw = result.content.strip()
-        raw = re.sub(r"^```(?:json)?\s*", "", raw)
-        raw = re.sub(r"\s*```$", "", raw)
-        quiz = json.loads(raw)
-
-        if not isinstance(quiz, list):
-            raise ValueError("QuizAgent output is not a JSON array")
-
-        quiz = quiz[:_MAX_QUIZ]
+        quiz = _parse_items(result.content, QuizQuestion)[:_MAX_QUIZ]
         session_state["quiz"] = quiz
         logger.info("quiz step done — count=%d", len(quiz), extra={"session_id": session_id, "step": "quiz"})
         return StepOutput(content=json.dumps(quiz))
@@ -444,7 +473,7 @@ async def title_step(step_input: StepInput, session_state: dict) -> StepOutput:
     except Exception:
         programmatic_title = "Study Session"
     try:
-        title = await _generate_title(source_content or notes, fallback=programmatic_title, db=traces_db)
+        title = await _generate_title(source_content or notes, fallback=programmatic_title, db=traces_db, session_id=session_id)
         if not title or len(title.strip()) < 3:
             title = programmatic_title
     except Exception as e:
@@ -545,6 +574,30 @@ def build_session_workflow(
     )
 
 
+def _user_facing_error(error: str) -> tuple[str, str]:
+    """Map an internal error to (error_kind, message a student can act on).
+
+    Provider errors carry account ids, model names and request ids: those belong in
+    the log (written by the caller), and reach the client only when DEBUG=true.
+    """
+    lower = error.lower()
+    if any(s in lower for s in ("rate_limit", "rate limit", "429", "too many requests")):
+        retry = re.search(r"try again in ([0-9hms.]+)", lower)
+        when = f"in {retry[1].rstrip('.')}" if retry else "in a few minutes"
+        result = "rate_limit", f"The AI service is busy. Please try again {when}."
+    elif any(s in lower for s in ("api key", "api_key", "unauthorized", "authentication", "401", "403", "credit balance")):
+        result = "service_unavailable", "The AI service isn't available right now. Please try again later."
+    elif "too short" in lower:
+        result = "content_too_short", "There isn't enough text to make notes from. Please add more."
+    elif "guardrail" in lower:
+        result = "invalid_input", "We couldn't use that topic as written. Please rephrase it."
+    else:
+        result = "workflow_error", "The session couldn't be generated. Please try again."
+    if get_settings().debug:
+        return result[0], f"{result[1]} [{error[:500]}]"
+    return result
+
+
 # ---------------------------------------------------------------------------
 # Background workflow runner (called from sessions.py pipeline task)
 # ---------------------------------------------------------------------------
@@ -631,13 +684,10 @@ async def run_workflow_background(
 
     except Exception as e:
         logger.error("Workflow failed — session_id=%s", session_id, exc_info=True)
-        error_str = str(e)
-        if "rate_limit_exceeded" in error_str.lower() or "status 429" in error_str.lower():
-            update_session_status(session_id, "failed", "rate_limit", error_str)
-        else:
-            update_session_status(session_id, "failed", "workflow_error", error_str)
+        kind, message = _user_facing_error(str(e))
+        update_session_status(session_id, "failed", kind, message)
     except BaseException:
         # CancelledError (e.g. server shutdown) is a BaseException, not Exception.
         # Update status before re-raising so the session doesn't stay stuck in 'pending'.
-        update_session_status(session_id, "failed", "workflow_error", "Task was cancelled")
+        update_session_status(session_id, "failed", "workflow_error", "The server restarted. Please try again.")
         raise

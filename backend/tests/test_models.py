@@ -17,7 +17,7 @@ from app.models.chat import ChatStreamRequest
 
 def test_session_request_defaults():
     """Minimal valid SessionRequest must default both opt-in flags to False."""
-    req = SessionRequest(tutoring_type="micro_learning")
+    req = SessionRequest(tutoring_type="micro_learning", topic_description="Photosynthesis")
     assert req.generate_flashcards is False
     assert req.generate_quiz is False
 
@@ -26,6 +26,7 @@ def test_session_request_opt_in_flags():
     """Explicitly enabling both opt-in flags must be reflected on the model."""
     req = SessionRequest(
         tutoring_type="advanced",
+        topic_description="Photosynthesis",
         generate_flashcards=True,
         generate_quiz=True,
     )

@@ -26,7 +26,7 @@ ARCHITECTURE NOTES:
   Missing either causes partial responses.
 - TopicRelevanceGuardrail is attached as a Team pre_hook — it fires before coordinator
   dispatch, using the session_topic parameter as judge context (GUARD-01).
-- validate_team_output is attached as a Team post_hook — rejects empty/short responses
+- validate_nonempty_output is attached as a Team post_hook — rejects empty/short responses
   after the full Team run completes (GUARD-02).
 """
 
@@ -43,14 +43,19 @@ logger = logging.getLogger("super_tutor.tutor_team")
 
 from app.agents.guardrails import (
     PROMPT_INJECTION_GUARDRAIL,
+    UNTRUSTED_SOURCE_RULE,
     TopicRelevanceGuardrail,
-    validate_team_output,
+    validate_nonempty_output,
 )
 from app.agents.model_factory import get_model
+from app.agents.personas import PERSONAS
 from app.config import get_settings
 
 # Rate-limit exception strings — covers Groq, OpenAI, OpenRouter responses
-_RATE_LIMIT_MARKERS = ("rate limit", "rate_limit", "429", "ratelimit")
+_RATE_LIMIT_MARKERS = (
+    "rate limit", "rate_limit", "429", "ratelimit", "too many request", "overloaded",
+    "1300", "unknown model error",  # Mistral
+)
 
 # ---------------------------------------------------------------------------
 # Constants — imported by the tutor router to filter the SSE stream
@@ -77,7 +82,7 @@ def is_rate_limit_error(exc: Exception) -> bool:
 def build_tutor_team(
     source_content: str,
     notes: str,
-    tutoring_type: str,  # reserved for future persona differentiation (micro/kid/advanced)
+    tutoring_type: str,
     db: SqliteDb | None = None,
     session_topic: str = "",   # For TopicRelevanceGuardrail — pass source_content[:300]
     model=None,                # Override model; defaults to get_model() if None
@@ -92,8 +97,7 @@ def build_tutor_team(
     Args:
         source_content: The session's full source text. Required — raises ValueError if empty.
         notes:          AI-generated notes for the session (may be empty string).
-        tutoring_type:  One of "micro_learning", "teaching_a_kid", "advanced". Passed through
-                        for future persona differentiation (not used in this phase).
+        tutoring_type:  Persona key; sets the voice of every specialist.
         db:             Shared SqliteDb instance (traces_db from dependency injection).
                         Pass None only in tests without persistence.
         session_topic:  Short excerpt (typically source_content[:300]) passed to
@@ -107,10 +111,13 @@ def build_tutor_team(
         ValueError: If source_content is empty after stripping. The router should have
                     already returned HTTP 422, so this is a programming-level guard.
     """
-    del tutoring_type  # reserved for future persona differentiation — accepted but not yet used
     if not source_content.strip():
         raise ValueError("source_content is required to build the tutor team")
 
+    persona = (
+        f"HOW TO SPEAK TO THIS STUDENT (applies to everything you write):\n"
+        f"{PERSONAS[tutoring_type]}{UNTRUSTED_SOURCE_RULE}\n\n"
+    )
     active_model = model if model is not None else get_model()
 
     # ------------------------------------------------------------------
@@ -138,7 +145,7 @@ def build_tutor_team(
         model=active_model,
         # No db= — history is managed at the Team level only
         pre_hooks=[PROMPT_INJECTION_GUARDRAIL],
-        instructions="""\
+        instructions=persona + """\
 You are a tutoring specialist for this session.
 
 GREETINGS ("hello", "hi", "what can you do?", "help"):
@@ -174,7 +181,7 @@ Only elaborate if the student explicitly asks for more detail.\
         # No db= — Team manages history
         tools=researcher_tools,
         pre_hooks=[PROMPT_INJECTION_GUARDRAIL],
-        instructions="""\
+        instructions=persona + """\
 You are a research specialist for this tutoring session.
 When dispatched, search for deeper information on the topic and synthesize findings.
 Ground your response in BOTH the search results AND the source material in the session state.
@@ -196,7 +203,7 @@ Keep the response focused on what the student asked to explore further.\
         model=active_model,
         # No db= — Team manages history
         pre_hooks=[PROMPT_INJECTION_GUARDRAIL],
-        instructions="""\
+        instructions=persona + """\
 You are a content generation specialist for this tutoring session.
 Generate study content based on the student's request using ONLY the source material
 provided in the session state.
@@ -226,7 +233,7 @@ Never invent content not found in the session material.\
         model=active_model,
         # No db= — Team manages history
         pre_hooks=[PROMPT_INJECTION_GUARDRAIL],
-        instructions="""\
+        instructions=persona + """\
 You are a quiz delivery specialist for this tutoring session.
 Go straight to the task. Never say "I can't start the quiz directly" or "I don't have
 access to" — just deliver or evaluate a question immediately.
@@ -255,7 +262,7 @@ STRICT RULES:
         model=active_model,
         # No db= — Team manages history
         pre_hooks=[PROMPT_INJECTION_GUARDRAIL],
-        instructions="""\
+        instructions=persona + """\
 You are an adaptive learning advisor for this tutoring session.
 Go straight to the task. Never say "I can't access" or "I don't have data" — work
 with whatever is in the conversation history.
@@ -279,7 +286,7 @@ Do NOT generate flashcards or quiz questions — only suggest them.\
         model=active_model,
         members=[explainer, researcher, content_writer, quiz_master, advisor],
         pre_hooks=[topic_guardrail],
-        post_hooks=[validate_team_output],
+        post_hooks=[validate_nonempty_output],
         db=db,
         session_state=team_session_state,
         add_session_state_to_context=True,

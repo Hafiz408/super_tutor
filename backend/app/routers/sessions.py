@@ -1,14 +1,16 @@
 import asyncio
 import logging
 import uuid
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from sqlalchemy import text
 from agno.db.sqlite import SqliteDb
 from agno.workflow.types import StepInput
 
-from app.models.session import SessionRequest
+from app.models.session import SessionRequest, TutoringType
 from app.extraction.chain import extract_content, ExtractionError
 from app.workflows.session_workflow import (
     run_workflow_background,
@@ -22,11 +24,32 @@ from app.utils.session_status import (
     create_session_status,
     update_session_status,
     get_session_status,
+    delete_session_status,
 )
 
 logger = logging.getLogger("super_tutor.sessions")
 
 router = APIRouter()
+
+SessionId = Annotated[str, Path(max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")]
+
+PIPELINE_TIMEOUT_S = 600
+
+
+def ensure_capacity() -> None:
+    if len(ACTIVE_TASKS) >= get_settings().max_concurrent_sessions:
+        raise HTTPException(
+            status_code=429,
+            detail="Server is at capacity. Please try again in a moment.",
+        )
+
+
+def start_pipeline(session_id: str, params: dict, traces_db: SqliteDb) -> None:
+    """Record the session as pending and run its pipeline in the background."""
+    create_session_status(session_id)
+    task = asyncio.create_task(_run_session_pipeline(session_id, params, traces_db))
+    ACTIVE_TASKS.add(task)
+    task.add_done_callback(ACTIVE_TASKS.discard)
 
 # ACTIVE_TASKS is the process-wide registry from dependencies.py.
 # It is also used by the lifespan shutdown hook in main.py to drain
@@ -86,8 +109,16 @@ async def _run_session_pipeline(
         session_id, input_type, tutoring_type, generate_flashcards, generate_quiz,
     )
 
+    was_truncated = bool(params.get("was_truncated", False))
+    source = ""
+
     try:
-        if topic_description:
+        if params.get("document_text"):
+            session_type = "upload"
+            content = params["document_text"]
+            source = params.get("source", "")
+
+        elif topic_description:
             session_type = "topic"
             content = ""
 
@@ -102,7 +133,7 @@ async def _run_session_pipeline(
             session_type = "url"
             logger.debug("Extracting URL — session_id=%s url=%.120s", session_id, url)
             try:
-                content = await extract_content(str(url))
+                content, was_truncated = await extract_content(str(url))
                 logger.debug(
                     "URL extraction complete — session_id=%s chars=%d",
                     session_id, len(content),
@@ -122,7 +153,7 @@ async def _run_session_pipeline(
             )
             return
 
-        await run_workflow_background(
+        await asyncio.wait_for(run_workflow_background(
             session_id=session_id,
             session_type=session_type,
             source_content=content,
@@ -131,9 +162,16 @@ async def _run_session_pipeline(
             focus_prompt=focus_prompt,
             generate_flashcards=generate_flashcards,
             generate_quiz=generate_quiz,
+            source=source,
+            was_truncated=was_truncated,
             traces_db=traces_db,
-        )
+        ), timeout=PIPELINE_TIMEOUT_S)
 
+    except TimeoutError:
+        logger.error("Pipeline timed out — session_id=%s", session_id)
+        update_session_status(
+            session_id, "failed", "timeout", "This took too long. Please try again.",
+        )
     except Exception:
         logger.error(
             "Pipeline unhandled error — session_id=%s", session_id, exc_info=True
@@ -144,7 +182,7 @@ async def _run_session_pipeline(
         )
     except BaseException:
         # CancelledError from server shutdown — mark failed before propagating.
-        update_session_status(session_id, "failed", "workflow_error", "Task was cancelled")
+        update_session_status(session_id, "failed", "workflow_error", "The server restarted. Please try again.")
         raise
 
 
@@ -159,12 +197,7 @@ async def create_session(request: Request, body: SessionRequest, traces_db: Sqli
     Creates a session and starts the AI workflow as a background task.
     Returns session_id immediately. Client polls GET /sessions/{session_id}.
     """
-    settings = get_settings()
-    if len(ACTIVE_TASKS) >= settings.max_concurrent_sessions:
-        raise HTTPException(
-            status_code=429,
-            detail="Server is at capacity. Please try again in a moment.",
-        )
+    ensure_capacity()
 
     logger.debug(
         "create_session called — tutoring_type=%s has_url=%s has_paste=%s has_topic=%s",
@@ -189,13 +222,7 @@ async def create_session(request: Request, body: SessionRequest, traces_db: Sqli
         session_id, input_type, body.tutoring_type,
     )
 
-    create_session_status(session_id)
-
-    task = asyncio.create_task(
-        asyncio.wait_for(_run_session_pipeline(session_id, params, traces_db), timeout=3600)
-    )
-    ACTIVE_TASKS.add(task)
-    task.add_done_callback(ACTIVE_TASKS.discard)
+    start_pipeline(session_id, params, traces_db)
 
     logger.debug("Background task dispatched — session_id=%s", session_id)
     return {"session_id": session_id}
@@ -206,7 +233,7 @@ async def create_session(request: Request, body: SessionRequest, traces_db: Sqli
 # ---------------------------------------------------------------------------
 
 @router.get("/{session_id}")
-async def get_session(session_id: str, traces_db: SqliteDb = Depends(get_traces_db)):
+async def get_session(session_id: SessionId, traces_db: SqliteDb = Depends(get_traces_db)):
     """
     Poll endpoint. Returns one of:
       { "status": "pending" }
@@ -268,12 +295,12 @@ async def get_session(session_id: str, traces_db: SqliteDb = Depends(get_traces_
 # ---------------------------------------------------------------------------
 
 class RegenerateRequest(BaseModel):
-    tutoring_type: str
+    tutoring_type: TutoringType
 
 
 @router.post("/{session_id}/regenerate/{section}")
 @limiter.limit(get_settings().rate_limit_sessions)
-async def regenerate_section(request: Request, session_id: str, section: str, body: RegenerateRequest, traces_db: SqliteDb = Depends(get_traces_db)):
+async def regenerate_section(request: Request, session_id: SessionId, section: str, body: RegenerateRequest, traces_db: SqliteDb = Depends(get_traces_db)):
     """Regenerates flashcards or quiz via the same workflow step functions used during initial generation.
     Results are persisted to SQLite so subsequent GET /sessions/{id} returns up-to-date data.
     """
@@ -314,11 +341,51 @@ async def regenerate_section(request: Request, session_id: str, section: str, bo
         new_items = state.get("quiz", [])
 
     if not new_items:
-        raise HTTPException(status_code=500, detail="Generation returned empty response")
+        raise HTTPException(status_code=500, detail="Generation failed. Please try again.")
 
-    await wf.asave_session(session=existing)
+    # Generation takes many seconds and the other section may have been saved meanwhile,
+    # so write into a fresh copy instead of the one loaded before the model call.
+    latest = await asyncio.to_thread(wf.get_session, session_id=session_id)
+    if latest is None:
+        raise HTTPException(status_code=404, detail="This session was deleted.")
+    latest.session_data["session_state"][section] = new_items
+    await wf.asave_session(session=latest)
     logger.info(
         "Generation complete — session_id=%s section=%s count=%d",
         session_id, section, len(new_items),
     )
     return {section: new_items}
+
+
+# ---------------------------------------------------------------------------
+# DELETE /sessions/{session_id}
+# ---------------------------------------------------------------------------
+
+@router.delete("/{session_id}", status_code=204)
+@limiter.limit(get_settings().rate_limit_sessions)
+async def delete_session(request: Request, session_id: SessionId, traces_db: SqliteDb = Depends(get_traces_db)):
+    """Erase a session: source text, notes, conversations and status.
+
+    Knowing the unguessable session id is what grants access, for deleting as for reading.
+    """
+    status_row = get_session_status(session_id)
+    if status_row is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if status_row["status"] == "pending":
+        # The running workflow would write its row back after we deleted it.
+        raise HTTPException(status_code=409, detail="Session is still processing.")
+    await asyncio.to_thread(_delete_session_rows, traces_db, session_id)
+    delete_session_status(session_id)
+
+
+def _delete_session_rows(traces_db: SqliteDb, session_id: str) -> None:
+    # Child rows are named "<kind>:<session_id>" or "<kind>:<session_id>:<reset_id>".
+    # instr() rather than LIKE: "_" is legal in an id and is a LIKE wildcard.
+    with traces_db.db_engine.begin() as conn:
+        conn.execute(
+            text(
+                f"DELETE FROM {traces_db.session_table_name} WHERE session_id = :id"
+                " OR instr(session_id || ':', ':' || :id || ':') > 0"
+            ),
+            {"id": session_id},
+        )

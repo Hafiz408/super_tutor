@@ -123,3 +123,8 @@ def get_session_status(session_id: str) -> dict | None:
         "error_kind": row[1] or "",
         "error_message": row[2] or "",
     }
+
+
+def delete_session_status(session_id: str) -> None:
+    with _get_conn(_db_path()) as conn:
+        conn.execute("DELETE FROM session_status WHERE session_id=?", (session_id,))

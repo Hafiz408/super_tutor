@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from typing import AsyncGenerator
@@ -20,13 +21,10 @@ router = APIRouter()
 @limiter.limit(get_settings().rate_limit_chat)
 async def chat_stream(request: Request, body: ChatStreamRequest, traces_db: SqliteDb = Depends(get_traces_db)):
     """
-    Accept: JSON body with message, tutoring_type, history (list of {role, content}), session_id.
-    Notes are loaded from SQLite session state via session_id (not accepted in the request body).
+    Accept: JSON body with message, tutoring_type, session_id, chat_reset_id.
+    Notes and conversation history are loaded from SQLite, never from the request body.
     Return: SSE stream of {"event": "token", "data": {"token": "..."}} chunks,
-            terminated by {"event": "done"}.
-
-    History is stateless — the client sends the last N turns on every request (capped at 6,
-    STATE.md decision). The backend does not store or enforce the cap.
+            terminated by {"event": "done"} or {"event": "error"}.
 
     CRITICAL: Uses agent.arun(stream=True) — a native async generator.
     Do NOT use asyncio.to_thread here (RESEARCH.md Pitfall 1: breaks streaming).
@@ -34,7 +32,7 @@ async def chat_stream(request: Request, body: ChatStreamRequest, traces_db: Sqli
     # Load notes from SQLite session state — authoritative source, not client-supplied.
     try:
         wf = build_session_workflow(session_id=body.session_id, session_db=traces_db)
-        session = wf.get_session(session_id=body.session_id)
+        session = await asyncio.to_thread(wf.get_session, session_id=body.session_id)
     except Exception as e:
         logger.error("Failed to load session for chat — session_id=%s error=%s", body.session_id, e, exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to load session data. Please try again.")
@@ -88,7 +86,7 @@ async def chat_stream(request: Request, body: ChatStreamRequest, traces_db: Sqli
                     }
 
             if run_errored:
-                logger.warning("Chat run error event received", extra={"session_id": request.session_id})
+                logger.warning("Chat run error event received", extra={"session_id": body.session_id})
                 yield {"event": "error", "data": json.dumps({"error": "Something went wrong. Please try again."})}
                 return
 
@@ -99,10 +97,10 @@ async def chat_stream(request: Request, body: ChatStreamRequest, traces_db: Sqli
                 )
             except Exception as e:
                 logger.warning("Could not set session name: %s", e)
-            logger.info("Chat stream done", extra={"session_id": request.session_id})
+            logger.info("Chat stream done", extra={"session_id": body.session_id})
             yield {"event": "done", "data": json.dumps({})}
         except Exception as e:
-            logger.error("Chat stream error: %s", e, exc_info=True, extra={"session_id": request.session_id})
+            logger.error("Chat stream error: %s", e, exc_info=True, extra={"session_id": body.session_id})
             yield {"event": "error", "data": json.dumps({"error": "Something went wrong. Please try again."})}
 
     return EventSourceResponse(event_generator())

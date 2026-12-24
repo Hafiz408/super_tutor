@@ -12,7 +12,8 @@ _SDK_RETRIES = 2
 def _build_model(provider: str, model_id: str, api_key: str):
     if provider == "anthropic":
         from agno.models.anthropic import Claude
-        return Claude(id=model_id, api_key=api_key)
+        # 8192 (agno default) cuts off notes for long documents mid-sentence.
+        return Claude(id=model_id, api_key=api_key, max_tokens=16_000, timeout=300)
     elif provider == "groq":
         from agno.models.groq import Groq
         try:
