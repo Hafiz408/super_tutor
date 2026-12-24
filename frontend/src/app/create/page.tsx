@@ -320,8 +320,8 @@ function CreateForm() {
             <li>We send it to an AI company, which writes your notes, cards and answers.</li>
             <li>We keep your material, notes and chats so you can come back to them. Anyone you give the page link to can see the notes, but not your chats.</li>
             <li>To erase everything, choose Delete next to it on the home page. Use the same device you made it on.</li>
-            <li>Nobody is alerted about what you write. If you are worried about your safety, tell an adult you trust or call your local emergency number.</li>
-            <li>Please leave out names, passwords and private medical or money details.</li>
+            <li>Nobody is alerted about what you write. If you are worried about your safety, tell someone you trust or call your local emergency number.</li>
+            <li>Please leave out names, passwords and account numbers. Asking about a health or money topic is fine.</li>
           </ul>
         </details>
 

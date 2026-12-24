@@ -27,14 +27,26 @@ NOTES_SCOPE: dict[str, str] = {
     ),
     "teaching_a_kid": (
         "Pick the ideas that matter most and explain them well: at most about 600 words, in at most 6 short sections. "
-        "Start with a two-sentence summary. Leave out technical detail the reader does not need."
+        "Start with a two-sentence summary. Explain how and why things happen. Leave out names of types, organisations "
+        "and statistics, unless the reader needs them to understand or to act."
     ),
     "advanced": (
         "Work through the content from beginning to end. Every section, concept, definition, example, argument and "
         "nuance in the source MUST appear, including equations, tables and numerical results. "
         "Do not merge distinct points into one vague bullet. If the source is long, your notes should be long. "
+        "Say each thing once: no recap, glossary or quick-reference section at the end. "
         "Skip boilerplate such as copyright notices, author lists and references."
     ),
+}
+
+# What cards and quizzes should test in each style.
+TEST_SCOPE: dict[str, str] = {
+    "micro_learning": "Test the facts, numbers and steps someone must remember.",
+    "teaching_a_kid": (
+        "Test whether the reader understood how and why, in everyday words. "
+        "Never test statistics, names of organisations, or technical words."
+    ),
+    "advanced": "Test understanding, reasoning and precise detail.",
 }
 
 CHAT_INTROS: dict[str, str] = {

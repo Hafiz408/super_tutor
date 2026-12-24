@@ -60,6 +60,7 @@ SOURCE_RULES = (
     "\n\nCopy every number, unit and comparison word exactly as the material has it. "
     "'Below 90', '90 or less' and 'at or below 90' are different rules: never swap one for another. "
     "Two rules can use the same number for different purposes, so take each one from its own sentence. "
+    "When you list warning signs, emergency steps or doses, give every one in the material; never a partial list. "
     "Give the unit and time period with every amount (per month, per year); if the material leaves it out, say so. "
     "Do not add 'never', 'always', 'only' or any instruction the material does not state."
 )

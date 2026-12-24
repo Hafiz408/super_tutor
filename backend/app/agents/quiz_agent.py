@@ -2,7 +2,7 @@ from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from app.agents.guardrails import SOURCE_RULES, validate_substantive_output
 from app.agents.model_factory import get_model
-from app.agents.personas import PERSONAS
+from app.agents.personas import PERSONAS, TEST_SCOPE
 
 
 def build_quiz_agent(tutoring_type: str, db: SqliteDb | None = None) -> Agent:
@@ -16,6 +16,7 @@ def build_quiz_agent(tutoring_type: str, db: SqliteDb | None = None) -> Agent:
         instructions=f"""{persona}
 
 Generate a multiple-choice quiz from the provided study content.
+{TEST_SCOPE[tutoring_type]}
 Return ONLY a JSON array with no markdown fences, no explanation, no preamble.
 Format exactly:
 [

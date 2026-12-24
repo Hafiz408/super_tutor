@@ -79,6 +79,7 @@ interface QuizProgress {
   answers: (number | null)[];
   currentQ: number;
   phase: "answering" | "reviewing";
+  firstTry?: (number | null)[] | null;
 }
 
 function showLatestQuestion(log: HTMLDivElement | null) {
@@ -133,6 +134,8 @@ export default function StudyPage() {
 
   const [currentQ, setCurrentQ] = useState(0);
   const [answers, setAnswers] = useState<(number | null)[]>([]);
+  // Answers from the first full run. Practising fixes mistakes, but they still happened.
+  const [firstTry, setFirstTry] = useState<(number | null)[] | null>(null);
   const [quizPhase, setQuizPhase] = useState<"answering" | "reviewing">("answering");
   const [flippedCards, setFlippedCards] = useState<Set<number>>(new Set());
 
@@ -192,11 +195,12 @@ export default function StudyPage() {
     setAnswers(usable?.answers ?? new Array(length).fill(null));
     setCurrentQ(usable?.currentQ ?? 0);
     setQuizPhase(usable?.phase ?? "answering");
+    setFirstTry(usable?.firstTry ?? null);
   }, [sessionId]);
 
   useEffect(() => {
-    if (answers.length) writeJson(`quiz_progress:${sessionId}`, { answers, currentQ, phase: quizPhase });
-  }, [answers, currentQ, quizPhase, sessionId]);
+    if (answers.length) writeJson(`quiz_progress:${sessionId}`, { answers, currentQ, phase: quizPhase, firstTry });
+  }, [answers, currentQ, quizPhase, firstTry, sessionId]);
 
   async function copyLink() {
     try {
@@ -423,13 +427,18 @@ export default function StudyPage() {
   }
 
   function shareResults() {
+    const tried = firstTry ?? answers;
     const missed = session!.quiz
-      .flatMap((q, i) => (answers[i] !== q.answer_index ? [`${q.question} (I said: ${q.options[answers[i] ?? 0]})`] : []))
-      .map((line, n) => `${n + 1}. ${line}`)
-      .join("\n");
-    const message = `I just completed the quiz and scored ${correctCount} out of ${session!.quiz.length}.${
-      missed ? ` Questions I got wrong:\n${missed}` : ""
-    }`.slice(0, 5000); // the API's message limit
+      .flatMap((q, i) => (tried[i] !== q.answer_index ? [`${q.question} (I said: ${q.options[tried[i] ?? 0]})`] : []));
+    const list = missed.map((line, n) => `${n + 1}. ${line}`).join("\n");
+    const stillWrong = session!.quiz.length - correctCount;
+    const message = [
+      `I just completed the quiz and scored ${tried.length - missed.length} out of ${tried.length}.`,
+      missed.length ? `Questions I got wrong the first time:\n${list}` : "",
+      missed.length && firstTry && stillWrong < missed.length
+        ? `I then practised those and still get ${stillWrong} wrong.`
+        : "",
+    ].filter(Boolean).join("\n").slice(0, 5000); // the API's message limit
     selectTab("tutor");
     focusSoon(tutorTextareaRef);
     if (isTutorStreaming) setTutorInput(message);
@@ -442,6 +451,7 @@ export default function StudyPage() {
       focusSoon(questionRef);
     } else {
       setQuizPhase("reviewing");
+      setFirstTry((first) => first ?? answers);
       focusSoon(scoreRef);
     }
   }
@@ -704,10 +714,11 @@ export default function StudyPage() {
     );
   }
 
+  const firstTryCorrect = (firstTry ?? []).filter((a, i) => a === session!.quiz[i]?.answer_index).length;
   const correctCount = answers.filter((a, i) => a === session!.quiz[i]?.answer_index).length;
 
   return (
-    <div className={`flex ${activeTab === "tutor" ? "h-[max(calc(100dvh-56px),32rem)]" : "min-h-[calc(100dvh-56px)]"}`}>
+    <div className={`flex ${activeTab === "tutor" ? "h-[calc(100dvh-56px)]" : "min-h-[calc(100dvh-56px)]"}`}>
       <title>{`${session.source_title} · Super Tutor`}</title>
       {evictionToast && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 bg-zinc-900 text-white text-xs px-4 py-2.5 rounded-lg shadow-lg toast-slide-up">
@@ -758,7 +769,8 @@ export default function StudyPage() {
       <div className={`flex flex-col flex-1 min-w-0 ${activeTab === "tutor" ? "pb-[calc(57px+env(safe-area-inset-bottom,0px))] lg:pb-0" : ""}`}>
 
         {/* Mobile meta-header — hidden on desktop */}
-        <div className="lg:hidden flex flex-col gap-1.5 px-5 py-3 border-b border-zinc-100">
+        {/* On short screens (or 200% zoom) the tutor needs the room */}
+        <div className={`lg:hidden flex flex-col gap-1.5 px-5 py-3 border-b border-zinc-100 ${activeTab === "tutor" ? "[@media(max-height:600px)]:hidden" : ""}`}>
           <p className="font-semibold text-zinc-900 text-sm leading-snug truncate">
             {session.source_title}
           </p>
@@ -829,7 +841,7 @@ export default function StudyPage() {
                           <span className="font-medium text-zinc-900 text-sm leading-relaxed">
                             <InlineMd>{card.front}</InlineMd>
                           </span>
-                          <span className="text-sm font-medium text-blue-700 mt-auto pt-2">Show answer</span>
+                          <span className="text-sm font-medium text-blue-700 mb-auto pt-3">Show answer</span>
                         </span>
                         <span className="flashcard-back" aria-hidden={!flippedCards.has(i)}>
                           <span className="font-medium text-zinc-900 text-sm leading-relaxed">
@@ -883,7 +895,7 @@ export default function StudyPage() {
                   {quizPhase === "answering" && session.quiz[currentQ] && (
                     <div className="flex flex-col gap-4">
                       <p className="text-xs text-zinc-500">
-                        Question {currentQ + 1} of {session.quiz.length}
+                        {firstTry ? `Practising: ${answers.filter((a) => a === null).length} left to answer` : `Question ${currentQ + 1} of ${session.quiz.length}`}
                       </p>
                       <p ref={questionRef} tabIndex={-1} className="text-base font-semibold text-zinc-900">
                         <InlineMd>{session.quiz[currentQ].question}</InlineMd>
@@ -948,7 +960,7 @@ export default function StudyPage() {
                     <div className="flex flex-col gap-6">
                       <div>
                         <h3 ref={scoreRef} tabIndex={-1} className="text-2xl font-bold text-zinc-900">
-                          You scored {correctCount} / {session.quiz.length}
+                          You scored {correctCount} / {session.quiz.length}{firstTry && correctCount !== firstTryCorrect ? ` (${firstTryCorrect} the first time)` : ""}
                         </h3>
                         <p className="text-sm text-zinc-500 mt-1">Review your answers below.</p>
                         <div className="mt-3 flex flex-wrap gap-2">
@@ -1003,6 +1015,7 @@ export default function StudyPage() {
                         onClick={() => {
                           setCurrentQ(0);
                           setAnswers(new Array(session!.quiz.length).fill(null));
+                          setFirstTry(null);
                           setQuizPhase("answering");
                         }}
                       >

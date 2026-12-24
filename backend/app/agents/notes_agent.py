@@ -25,6 +25,7 @@ You are producing study notes from the provided content.
 - Simple must still be true. If the short version would be wrong, name the part it applies to: "the first stage happens in X", not "it happens in X".
 - Report a contradiction only when the source gives two different values for the same thing. Different thresholds for different situations or actions are not a contradiction: give each with its own condition.
 - Include every threshold the source lists, in the list it belongs to, even if another part of the source omits it.
+- Text taken from a PDF loses its table layout. Draw a table only if you are certain which column every value belongs to; otherwise state the results in sentences that name each value.
 - Keep statements that limit what the material is for, such as "does not replace local policy".
 - Keep qualifiers that affect safety, such as "talk to your doctor before stopping".
 - Never shorten a list of warning signs or emergency steps.

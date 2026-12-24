@@ -202,7 +202,7 @@ function LoadingContent() {
       <div role="status" className="flex flex-col items-center text-center gap-4">
         <span className="spinner" aria-hidden="true" />
         <p className="text-base font-medium text-zinc-900">{steps[stepIndex]}</p>
-        <p className="text-sm text-zinc-500">This usually takes 30–60 seconds</p>
+        <p className="text-sm text-zinc-500">This usually takes about a minute. Long documents can take two or three.</p>
       </div>
     </main>
   );

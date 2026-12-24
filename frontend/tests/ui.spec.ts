@@ -242,13 +242,16 @@ test("missed questions can be practised alone and are all sent to the tutor", as
   }
   await expect(page.getByText("You scored 1 / 5")).toBeVisible();
   await page.getByRole("button", { name: "Practise the 4 I missed" }).click();
-  await expect(page.getByText("Question 2 of 5")).toBeVisible();
-  for (const pick of ["b", "b", "b", "b"]) {
+  await expect(page.getByText("Practising: 4 left to answer")).toBeVisible();
+  await expect(page.getByText("Question 2?")).toBeVisible();
+  for (const pick of ["a", "a", "a", "b"]) {
     await page.getByRole("button", { name: pick, exact: true }).click();
     await page.getByRole("button", { name: /next question|see results/i }).click();
   }
   await page.getByRole("button", { name: "Go over it with the tutor" }).click();
   await expect(page.getByText("B) two")).toBeVisible();
+  expect(sent).toContain("scored 1 out of 5");
+  expect(sent).toContain("still get 1 wrong");
   for (const n of [2, 3, 4, 5]) expect(sent).toContain(`Question ${n}?`);
   await expect(page.locator('[data-role="assistant"] br')).toHaveCount(2);
 });
@@ -273,4 +276,13 @@ test("numbered text on a card keeps its first number", async ({ page }) => {
   await page.goto("/study/long1");
   await page.getByRole("navigation", { name: "Study sections" }).getByRole("button", { name: "Flashcards" }).click();
   await expect(page.locator(".flashcard-back")).toContainText("1) Ask 2) Wait");
+});
+
+test("at 200% zoom the tutor's typing box is on screen without scrolling", async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 400 });
+  await page.route("**/sessions/long1", (r) => r.fulfill({ json: LONG }));
+  await page.goto("/study/long1");
+  await page.getByRole("navigation", { name: "Study sections" }).getByRole("button", { name: "Tutor" }).click();
+  await expect(page.getByPlaceholder(/ask your tutor/i)).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole("log").first()).toBeInViewport({ ratio: 1 });
 });

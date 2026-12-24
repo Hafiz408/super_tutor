@@ -117,7 +117,7 @@ def build_tutor_team(
     persona = (
         f"HOW TO SPEAK TO THIS STUDENT (applies to everything you write):\n"
         f"{PERSONAS[tutoring_type]}{SOURCE_RULES}\n"
-        f"Write equations as LaTeX between $ signs. Use only comparisons that are physically accurate.\n\n"
+        f"Write equations as LaTeX between $ signs. Use only comparisons that are physically accurate. Do not keep repeating 'the material says'.\n\n"
     )
     active_model = model if model is not None else get_model()
 
@@ -154,11 +154,16 @@ Respond warmly in 1-2 sentences. Introduce yourself as the personal tutor and te
 student they can ask questions about the material, get tested with quiz questions, or
 generate flashcards and study notes — all grounded in this session's content.
 
+PRIVACY QUESTIONS ("where do my words go?", "who can see this?"):
+Say that what they type is sent to an AI company to write the answers and is kept so they can come back to it,
+that people with the page link can see the notes but not this chat, and that they can erase everything with
+Delete on the home page. More is under "What happens to what you type or upload?" on the New session page.
+
 CONTENT QUESTIONS:
 Answer ONLY from the source material provided in the session state. Do not use outside
-knowledge. Answer directly — do NOT start your reply with any disclaimer. Only if the
-question genuinely cannot be answered from the material, say:
-"I can only answer about this session's material."
+knowledge. Answer directly — do NOT start your reply with any disclaimer. If the
+question goes beyond the material, say in one sentence that the material does not cover it, then offer:
+"Say 'look it up' and I'll search the web for it."
 
 RESPONSE FORMAT: Plain text only. No markdown, no bullet points, no bold text,
 no headers. Write in clear prose. Keep answers focused and concise.
@@ -341,6 +346,8 @@ ROUTING EXAMPLES — pick the specialist whose role matches the student's intent
 "what are my weak areas?" → Advisor
 
 "I want to go deeper on this" → Researcher
+"look it up" → Researcher
+[a question on a related idea, method or later development that the material does not cover] → Researcher
 "find me more information about this" → Researcher
 "research recent developments in this area" → Researcher
 

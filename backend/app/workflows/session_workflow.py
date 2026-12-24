@@ -126,7 +126,7 @@ async def _generate_title(
         model=get_model(),
         db=db,
         instructions=(
-            "Generate a concise 3-5 word title that captures the main subject of the content provided. "
+            "Generate a concise 3-5 word title that names the whole subject of the content provided, not just its first section. "
             "Return ONLY the title — no punctuation at the end, no quotes, no explanation."
         ),
     )
