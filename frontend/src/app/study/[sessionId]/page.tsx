@@ -22,6 +22,9 @@ type ChatMessage = { role: "user" | "assistant"; content: string };
 
 /** Inline-only markdown (bold, italics, code) — safe inside buttons and headings. */
 // "$5 and $10" is money, not maths: escape a dollar sign that starts a plain amount.
+// Markdown joins single line breaks, which runs a tutor question's A) B) C) D) into one paragraph.
+const splitOptions = (text: string) => text.replace(/\n(?=\**[A-D][).])/g, "  \n");
+
 const escapeMoney = (text: string) => text.replace(/(?<![\\$])\$(?=\d[\d,.]*(?:[\s;:!?)]|$|[kKmMbB]\b))/gm, "\\$");
 
 /**
@@ -381,9 +384,32 @@ export default function StudyPage() {
     setAnswers(next);
   }
 
+  // Next unanswered question. When practising mistakes, the ones already right are skipped.
+  const nextOpen = answers.findIndex((a, i) => i > currentQ && a === null);
+
+  function practiseMissed() {
+    const kept = answers.map((a, i) => (a === session!.quiz[i].answer_index ? a : null));
+    setAnswers(kept);
+    setCurrentQ(kept.indexOf(null));
+    setQuizPhase("answering");
+  }
+
+  function shareResults() {
+    const missed = session!.quiz
+      .flatMap((q, i) => (answers[i] !== q.answer_index ? [`${q.question} (I said: ${q.options[answers[i] ?? 0]})`] : []))
+      .map((line, n) => `${n + 1}. ${line}`)
+      .join("\n");
+    const message = `I just completed the quiz and scored ${correctCount} out of ${session!.quiz.length}.${
+      missed ? ` Questions I got wrong:\n${missed}` : ""
+    }`.slice(0, 5000); // the API's message limit
+    selectTab("tutor");
+    if (isTutorStreaming) setTutorInput(message);
+    else sendTutorMessage(message);
+  }
+
   function nextQuestion() {
-    if (currentQ < session!.quiz.length - 1) {
-      setCurrentQ((q) => q + 1);
+    if (nextOpen !== -1) {
+      setCurrentQ(nextOpen);
       setTimeout(() => questionRef.current?.focus(), 0); // the Next button just disappeared
     } else {
       setQuizPhase("reviewing");
@@ -869,7 +895,7 @@ export default function StudyPage() {
                           onClick={nextQuestion}
                           className="self-start text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 px-4 py-2 rounded-lg transition-colors"
                         >
-                          {currentQ < session.quiz.length - 1 ? "Next question →" : "See results →"}
+                          {nextOpen !== -1 ? "Next question →" : "See results →"}
                         </button>
                       )}
                     </div>
@@ -882,22 +908,22 @@ export default function StudyPage() {
                           You scored {correctCount} / {session.quiz.length}
                         </h3>
                         <p className="text-sm text-zinc-500 mt-1">Review your answers below.</p>
-                        <button
-                          onClick={() => {
-                            const wrongQuestions = session.quiz
-                              .filter((q, i) => answers[i] !== null && answers[i] !== q.answer_index)
-                              .map(q => q.question)
-                              .slice(0, 3);
-                            const wrongSummary = wrongQuestions.length > 0
-                              ? ` Questions I got wrong: ${wrongQuestions.map((q, idx) => `${idx + 1}. ${q}`).join("; ")}`
-                              : "";
-                            setTutorInput(`I just completed the quiz and scored ${correctCount} out of ${session.quiz.length}.${wrongSummary}`);
-                            selectTab("tutor");
-                          }}
-                          className="mt-2 text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline"
-                        >
-                          Share results with tutor
-                        </button>
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          {correctCount < session.quiz.length && (
+                            <button
+                              onClick={practiseMissed}
+                              className="text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 px-4 py-2 rounded-lg transition-colors"
+                            >
+                              Practise the {session.quiz.length - correctCount} I missed
+                            </button>
+                          )}
+                          <button
+                            onClick={shareResults}
+                            className="text-sm font-medium text-blue-700 border border-zinc-300 hover:bg-zinc-50 px-4 py-2 rounded-lg transition-colors"
+                          >
+                            Go over it with the tutor
+                          </button>
+                        </div>
                       </div>
 
                       <div className="flex flex-col gap-3">
@@ -1018,7 +1044,7 @@ export default function StudyPage() {
                       ) : (
                         <div className="w-full max-w-[90%] rounded-2xl rounded-bl-sm px-3 py-2 text-sm leading-relaxed bg-zinc-100 text-zinc-900">
                           <div className="prose prose-sm max-w-none">
-                            <Markdown>{msg.content}</Markdown>
+                            <Markdown>{splitOptions(msg.content)}</Markdown>
                           </div>
                           {/* Streaming cursor — shows while this is the active streaming message */}
                           {isTutorStreaming && i === tutorHistory.length - 1 && (
@@ -1215,7 +1241,7 @@ export default function StudyPage() {
                   >
                     {msg.role === "assistant" ? (
                       <div className="prose max-w-none [&_p:last-child]:mb-0">
-                        <Markdown>{msg.content}</Markdown>
+                        <Markdown>{splitOptions(msg.content)}</Markdown>
                       </div>
                     ) : msg.content}
                   </div>

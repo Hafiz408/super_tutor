@@ -226,3 +226,29 @@ test("a learning style card on the home page opens the form with it chosen", asy
   await page.getByRole("link", { name: /plain & simple/i }).click();
   await expect(page.getByRole("radio", { name: /plain & simple/i })).toBeChecked();
 });
+
+test("missed questions can be practised alone and are all sent to the tutor", async ({ page }) => {
+  await page.route("**/sessions/long1", (r) => r.fulfill({ json: { ...LONG, quiz: [1, 2, 3, 4, 5].map((n) => ({ ...LONG.quiz[0], question: `Question ${n}?` })) } }));
+  let sent = "";
+  await page.route("**/tutor/long1/stream", (r) => {
+    sent = r.request().postDataJSON().message;
+    return r.fulfill({ contentType: "text/event-stream", body: 'event: token\ndata: {"token": "Pick:\\nA) one\\nB) two"}\n\nevent: done\ndata: {}\n\n' });
+  });
+  await page.goto("/study/long1");
+  await page.getByRole("navigation", { name: "Study sections" }).getByRole("button", { name: "Quiz" }).click();
+  for (const pick of ["a", "b", "b", "b", "b"]) {
+    await page.getByRole("button", { name: pick, exact: true }).click();
+    await page.getByRole("button", { name: /next question|see results/i }).click();
+  }
+  await expect(page.getByText("You scored 1 / 5")).toBeVisible();
+  await page.getByRole("button", { name: "Practise the 4 I missed" }).click();
+  await expect(page.getByText("Question 2 of 5")).toBeVisible();
+  for (const pick of ["b", "b", "b", "b"]) {
+    await page.getByRole("button", { name: pick, exact: true }).click();
+    await page.getByRole("button", { name: /next question|see results/i }).click();
+  }
+  await page.getByRole("button", { name: "Go over it with the tutor" }).click();
+  await expect(page.getByText("B) two")).toBeVisible();
+  for (const n of [2, 3, 4, 5]) expect(sent).toContain(`Question ${n}?`);
+  await expect(page.locator('[data-role="assistant"] br')).toHaveCount(2);
+});
