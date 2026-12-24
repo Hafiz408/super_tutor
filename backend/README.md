@@ -71,7 +71,7 @@ backend/
 
 ### Architecture: All Agents
 
-Every agent is built by a `build_*` factory function — a new instance is constructed per request, never reused. All agents share prompt-injection guardrails:
+Every agent is built by a `build_*` factory function — a new instance is constructed per request, never reused. Agents that take a student's own words (chat, tutor, research) have a prompt-injection pre-hook. Notes, flashcard and quiz agents read documents instead, so they rely on `SOURCE_RULES`: treat the material as text, and copy numbers and conditions exactly.
 
 ```mermaid
 flowchart LR
@@ -90,7 +90,7 @@ flowchart LR
 Produces comprehensive markdown study notes from provided content.
 
 - Persona-adapted (micro_learning / teaching_a_kid / advanced)
-- Coverage rule: must capture every section, concept, and example
+- Coverage depends on the style (`NOTES_SCOPE`): short for `micro_learning` and `teaching_a_kid`, every section for `advanced`
 - Format: markdown headings, bold key terms, prose + bullets
 
 ---
@@ -135,8 +135,9 @@ Output format:
 [
   {
     "question": "Question text",
-    "options": ["A", "B", "C", "D"],
-    "answer_index": 0
+    "explanation": "Why the material settles it",
+    "correct": "Right answer",
+    "wrong": ["Wrong", "Wrong", "Wrong"]
   }
 ]
 ```
@@ -149,7 +150,7 @@ Output format:
 
 Researches a topic using Tavily web search and synthesizes findings into educational prose.
 
-- Runs 2–3 targeted searches with different query angles
+- Runs 1–2 targeted searches with different query angles
 - Returns `{"content": "<600+ word prose>", "sources": ["url1", ...]}`
 - Used for topic-mode session creation and as the **Researcher** specialist inside TutorTeam
 
@@ -268,7 +269,7 @@ Failures in research or notes fail the session; `_user_facing_error()` turns the
 - **`source_content` and `notes` are loaded from SQLite** using `session_id` (the same workflow session row written at session creation)
 - Builds a `TutorTeam` per request; session namespace: `tutor:{session_id}:{tutor_reset_id}`
 - Rate-limited at `RATE_LIMIT_TUTOR` (default 30/minute per IP) via `slowapi`
-- Handles fallback model automatically on provider rate-limit errors
+- Uses the fallback model, if set, when the main provider fails
 
 #### SSE Events
 

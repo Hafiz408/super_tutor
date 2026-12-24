@@ -1,7 +1,8 @@
 import type { NextConfig } from "next";
 
 const isDev = process.env.NODE_ENV === "development";
-const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "";
+// Origin only: a CSP source with a path matches that exact path and nothing below it.
+const apiUrl = process.env.NEXT_PUBLIC_API_URL ? new URL(process.env.NEXT_PUBLIC_API_URL).origin : "";
 
 // Next.js inlines its bootstrap scripts, so script-src needs 'unsafe-inline' (or per-request nonces,
 // which would make every page dynamic). img-src and connect-src still stop data leaving the page.

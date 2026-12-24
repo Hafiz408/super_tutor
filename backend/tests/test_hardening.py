@@ -402,3 +402,39 @@ def test_startup_erases_text_of_sessions_killed_midway(stores):
         pass
     assert _ids(stores) == {"done"}
     assert session_status.get_session_status("dead")["status"] == "failed"
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai", "groq", "mistral", "openrouter"])
+def test_every_provider_can_be_built(provider):
+    from app.agents.model_factory import _build_model
+    assert _build_model(provider, "m", "k").id == "m"
+
+
+def test_tutor_falls_back_on_any_primary_failure():
+    """Mistral rejects Groq's tool-call ids with a 400, which used to end the conversation."""
+    def team(*events):
+        async def arun(*a, **k):
+            for e in events:
+                yield e
+        return SimpleNamespace(arun=arun)
+
+    bad = team(SimpleNamespace(event=tutor.TUTOR_ERROR_EVENT, error="400 invalid tool call id", content=""))
+    good = team(SimpleNamespace(event="TeamRunContent", content="Hello"))
+    with (
+        patch("app.routers.tutor.build_session_workflow", return_value=_workflow()),
+        patch("app.routers.tutor.build_tutor_team", side_effect=[bad, good]),
+        patch("app.routers.tutor.get_fallback_model", return_value=MagicMock()),
+    ):
+        r = _app(tutor.router, "/tutor").post(
+            "/tutor/s1/stream",
+            json={"message": "hi", "session_id": "s1", "tutor_reset_id": "a" * 32, "tutoring_type": "advanced"},
+        )
+    assert _events(r) == ["stream_start", "token", "token", "done"] and "Hello" in r.text
+
+
+def test_unusable_fallback_is_ignored(monkeypatch):
+    from app.agents import model_factory
+    settings = SimpleNamespace(agent_provider="mistral", agent_base_url="", agent_api_key="k",
+                               agent_fallback_provider="together", agent_fallback_model="m", agent_fallback_api_key="")
+    monkeypatch.setattr(model_factory, "get_settings", lambda: settings)
+    assert model_factory.get_fallback_model() is None

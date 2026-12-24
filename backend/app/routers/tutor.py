@@ -142,9 +142,11 @@ async def tutor_stream(
             except InputCheckError:
                 raise
             except Exception as e:
-                if fallback_model is None or not is_rate_limit_error(e):
+                if fallback_model is None:
                     raise
-                logger.warning("Primary model rate-limited, using fallback — session_id=%s", session_id)
+                # Any failure, not just rate limits: after one reply from the fallback, its tool-call ids
+                # are in the history, and Mistral rejects those (400) on every later message.
+                logger.warning("Primary model failed, using fallback — session_id=%s error=%.200s", session_id, e)
                 yield {"event": "token", "data": json.dumps({"token": "\n*(Switching to backup model…)*\n\n"})}
                 async for event in _stream_team(build_tutor_team(**team_kwargs, model=fallback_model), body.message):
                     yield event

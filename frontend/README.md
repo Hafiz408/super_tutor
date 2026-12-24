@@ -191,7 +191,7 @@ There is no global state library. State lives in:
 Maintains a list of up to 5 recent session stubs. On each `saveSession()` call:
 1. Deduplicates by `session_id`
 2. Prepends the new entry
-3. Evicts the oldest if `> 5` entries, clearing its local data except `delete_token` (the server copy and its link keep working)
+3. Evicts the oldest if `> 50` entries, clearing its local data except `delete_token` (the server copy and its link keep working)
 4. Shows a toast notification when eviction occurs
 
 ---

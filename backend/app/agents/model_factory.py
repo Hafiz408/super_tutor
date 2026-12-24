@@ -63,4 +63,9 @@ def get_fallback_model():
     model_id = settings.agent_fallback_model
     api_key = settings.agent_fallback_api_key or settings.agent_api_key
     logger.debug("Fallback model resolved: provider=%s model=%s", provider, model_id)
-    return _build_model(provider, model_id, api_key)
+    base_url = settings.agent_base_url if provider == settings.agent_provider.lower() else ""
+    try:
+        return _build_model(provider, model_id, api_key, base_url)
+    except ValueError as e:  # a bad fallback must not take down a healthy primary
+        logger.warning("Fallback model ignored: %s", e)
+        return None

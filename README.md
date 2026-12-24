@@ -178,7 +178,7 @@ Key properties:
 | **Server-side context** | `source_content` and `notes` loaded from SQLite — client sends only `{message, tutoring_type, session_id, tutor_reset_id}` |
 | **Persistent history** | Team conversation stored in SQLite under namespace `tutor:{session_id}:{reset_id}` |
 | **Private** | `tutor_reset_id` is a random id per browser, so people sharing a session link never share a conversation. A new id starts a fresh one |
-| **Fallback model** | On provider rate-limit, switches to `AGENT_FALLBACK_MODEL` transparently |
+| **Fallback model** | If the main provider fails, the reply comes from `AGENT_FALLBACK_MODEL` |
 
 ---
 
