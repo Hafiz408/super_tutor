@@ -46,6 +46,15 @@ class Settings(BaseSettings):
     rate_limit_tutor: str = "60/minute"          # per-IP limit for POST /tutor/{session_id}/stream
     debug: bool = False                          # enable agno Team debug_mode; override with DEBUG=true
 
+    # Agno control plane (/agents, /traces, GET+DELETE /sessions ...). These routes expose every
+    # user's data, so they stay off unless enabled AND protected by OS_SECURITY_KEY.
+    enable_agentos: bool = False
+    os_security_key: str = ""
+
+    # Header holding the real client IP when behind a proxy you trust (e.g. "CF-Connecting-IP").
+    # Empty = use the socket address. Only set a header your proxy overwrites, or it can be spoofed.
+    client_ip_header: str = ""
+
     # CORS
     allowed_origins: List[str] | str = ["http://localhost:3000"]
 

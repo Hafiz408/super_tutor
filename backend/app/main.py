@@ -45,7 +45,8 @@ async def lifespan(app: FastAPI):
     app.state.traces_db = _traces_db
     # Clean up sessions that were left pending by a previous crash
     from app.utils.session_status import mark_stale_sessions_failed
-    mark_stale_sessions_failed()
+    # Pipelines live in this process, so anything still pending at startup is dead.
+    mark_stale_sessions_failed(stale_after_seconds=0)
     yield
     # Graceful shutdown: wait up to 60s for in-flight background tasks to finish.
     # Any task still running after the timeout is cancelled so the process can exit cleanly.
@@ -76,12 +77,14 @@ app = FastAPI(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-_control_plane_origins = ["https://os.agno.com", "https://app.agno.com", "http://localhost:8000"]
+_control_plane_origins = (
+    ["https://os.agno.com", "https://app.agno.com"] if settings.enable_agentos else []
+)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[*settings.allowed_origins, *_control_plane_origins],
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -94,15 +97,6 @@ app.include_router(tutor_router.router, prefix="/tutor", tags=["tutor"])
 @app.get("/health")
 async def health():
     return {"status": "ok"}
-
-
-from agno.os import AgentOS
-from app.agents.notes_agent import build_notes_agent
-from app.agents.chat_agent import build_chat_agent
-from app.agents.flashcard_agent import build_flashcard_agent
-from app.agents.quiz_agent import build_quiz_agent
-from app.agents.research_agent import build_research_agent
-from app.workflows.session_workflow import build_session_workflow
 
 
 def _wrap_with_agentos(fastapi_app: FastAPI) -> FastAPI:
@@ -128,6 +122,13 @@ def _wrap_with_agentos(fastapi_app: FastAPI) -> FastAPI:
     agents. Per-request Team instances continue to be created in the tutor
     router at request time with db= injection for tracing.
     """
+    from agno.os import AgentOS
+    from app.agents.notes_agent import build_notes_agent
+    from app.agents.chat_agent import build_chat_agent
+    from app.agents.flashcard_agent import build_flashcard_agent
+    from app.agents.quiz_agent import build_quiz_agent
+    from app.agents.research_agent import build_research_agent
+    from app.workflows.session_workflow import build_session_workflow
     from app.agents.tutor_team import build_tutor_team
     traces_db = _traces_db  # reuse the single shared instance
     session_workflow = build_session_workflow(
@@ -163,6 +164,11 @@ def _wrap_with_agentos(fastapi_app: FastAPI) -> FastAPI:
     return agent_os.get_app()
 
 
-app = _wrap_with_agentos(app)
+if settings.enable_agentos:
+    if not settings.os_security_key:
+        raise RuntimeError(
+            "ENABLE_AGENTOS=true needs OS_SECURITY_KEY: without it anyone can read and delete all sessions."
+        )
+    app = _wrap_with_agentos(app)
 
 # Start with: uvicorn app.main:app --reload --port 8000  (from backend/ directory)
