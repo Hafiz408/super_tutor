@@ -152,11 +152,13 @@ def _ids(db):
 def test_delete_erases_only_that_session(stores):
     for i in ("s_1", "chat:s_1", "tutor:s_1:v0", "notes:s_1", "sX1", "chat:sX1", "chat:s_10"):
         _insert(stores, i)
-    session_status.create_session_status("s_1")
+    headers = {"X-Delete-Token": session_status.create_session_status("s_1")}
     client = _app(sessions.router, "/sessions", stores)
-    assert client.delete("/sessions/s_1").status_code == 409  # still generating
+    assert client.delete("/sessions/s_1", headers=headers).status_code == 409  # still generating
     session_status.update_session_status("s_1", "complete")
-    assert client.delete("/sessions/s_1").status_code == 204
+    for bad in ({}, {"X-Delete-Token": "guess"}):  # someone the link was shared with
+        assert client.delete("/sessions/s_1", headers=bad).status_code == 403
+    assert client.delete("/sessions/s_1", headers=headers).status_code == 204
     assert _ids(stores) == {"sX1", "chat:sX1", "chat:s_10"}
     assert client.delete("/sessions/s_1").status_code == 404
 
@@ -192,3 +194,15 @@ def test_simultaneous_generation_keeps_both_results():
         asyncio.run(both())
     assert stored["session_state"]["flashcards"] == ["flashcards"]
     assert stored["session_state"]["quiz"] == ["quiz"]
+
+
+def test_notes_failure_reason_reaches_the_user(stores, monkeypatch):
+    """Parallel swallows step exceptions; the student must still learn the text was too short."""
+    from app.workflows.session_workflow import run_workflow_background
+    monkeypatch.setattr("app.workflows.session_workflow._generate_title", lambda *a, **k: asyncio.sleep(0, "T"))
+    session_status.create_session_status("short")
+    asyncio.run(run_workflow_background(
+        session_id="short", session_type="paste", source_content="too small", topic_description="",
+        tutoring_type="advanced", traces_db=stores,
+    ))
+    assert session_status.get_session_status("short")["error_kind"] == "content_too_short"

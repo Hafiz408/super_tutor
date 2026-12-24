@@ -3,7 +3,7 @@ import logging
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -25,6 +25,7 @@ from app.utils.session_status import (
     update_session_status,
     get_session_status,
     delete_session_status,
+    delete_token_matches,
 )
 
 logger = logging.getLogger("super_tutor.sessions")
@@ -44,12 +45,13 @@ def ensure_capacity() -> None:
         )
 
 
-def start_pipeline(session_id: str, params: dict, traces_db: SqliteDb) -> None:
-    """Record the session as pending and run its pipeline in the background."""
-    create_session_status(session_id)
+def start_pipeline(session_id: str, params: dict, traces_db: SqliteDb) -> dict:
+    """Start generating in the background. Returns the response body for the creator."""
+    delete_token = create_session_status(session_id)
     task = asyncio.create_task(_run_session_pipeline(session_id, params, traces_db))
     ACTIVE_TASKS.add(task)
     task.add_done_callback(ACTIVE_TASKS.discard)
+    return {"session_id": session_id, "delete_token": delete_token}
 
 # ACTIVE_TASKS is the process-wide registry from dependencies.py.
 # It is also used by the lifespan shutdown hook in main.py to drain
@@ -222,10 +224,10 @@ async def create_session(request: Request, body: SessionRequest, traces_db: Sqli
         session_id, input_type, body.tutoring_type,
     )
 
-    start_pipeline(session_id, params, traces_db)
+    response = start_pipeline(session_id, params, traces_db)
 
     logger.debug("Background task dispatched — session_id=%s", session_id)
-    return {"session_id": session_id}
+    return response
 
 
 # ---------------------------------------------------------------------------
@@ -363,14 +365,22 @@ async def regenerate_section(request: Request, session_id: SessionId, section: s
 
 @router.delete("/{session_id}", status_code=204)
 @limiter.limit(get_settings().rate_limit_sessions)
-async def delete_session(request: Request, session_id: SessionId, traces_db: SqliteDb = Depends(get_traces_db)):
+async def delete_session(
+    request: Request,
+    session_id: SessionId,
+    x_delete_token: str = Header(default=""),
+    traces_db: SqliteDb = Depends(get_traces_db),
+):
     """Erase a session: source text, notes, conversations and status.
 
-    Knowing the unguessable session id is what grants access, for deleting as for reading.
+    Needs the token returned to whoever created it (X-Delete-Token header): a session link
+    can be shared, and its readers must not be able to destroy it.
     """
     status_row = get_session_status(session_id)
     if status_row is None:
         raise HTTPException(status_code=404, detail="Session not found")
+    if not delete_token_matches(session_id, x_delete_token):
+        raise HTTPException(status_code=403, detail="Only the person who created this session can delete it.")
     if status_row["status"] == "pending":
         # The running workflow would write its row back after we deleted it.
         raise HTTPException(status_code=409, detail="Session is still processing.")

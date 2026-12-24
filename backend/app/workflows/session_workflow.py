@@ -254,6 +254,16 @@ async def research_step(step_input: StepInput, session_state: dict) -> StepOutpu
 # ---------------------------------------------------------------------------
 
 async def notes_step(step_input: StepInput, session_state: dict) -> StepOutput:
+    """Runs _notes_step, recording why it failed: Parallel logs a step's exception but drops it."""
+    session_state.pop("notes_error", None)
+    try:
+        return await _notes_step(step_input, session_state)
+    except Exception as e:
+        session_state["notes_error"] = str(e)
+        raise
+
+
+async def _notes_step(step_input: StepInput, session_state: dict) -> StepOutput:
     """
     Async step executor called by agno inside Workflow._execute().
     The parameter name 'session_state' is detected by agno via inspection
@@ -665,8 +675,7 @@ async def run_workflow_background(
                 session_id, list(state.keys()),
             )
             update_session_status(
-                session_id, "failed", "empty",
-                "Workflow completed but produced no notes. Please try again.",
+                session_id, "failed", *_user_facing_error(state.get("notes_error", ""))
             )
             return
 

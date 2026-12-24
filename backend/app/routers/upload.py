@@ -37,7 +37,7 @@ async def create_upload_session(
     generate_quiz: bool = Form(default=False),
     traces_db: SqliteDb = Depends(get_traces_db),
 ):
-    """Returns {session_id}. Errors: 400 wrong type, 413 too large, 422 unreadable, 429 busy."""
+    """Returns {session_id, delete_token}. Errors: 400 wrong type, 413 too large, 422 unreadable, 429 busy."""
     ensure_capacity()
     filename = (file.filename or "upload.pdf")[:200]
 
@@ -72,7 +72,7 @@ async def create_upload_session(
 
     session_id = str(uuid.uuid4())
     logger.info("Upload accepted — session_id=%s chars=%d", session_id, len(extracted))
-    start_pipeline(
+    return start_pipeline(
         session_id,
         {
             "document_text": extracted,
@@ -85,4 +85,3 @@ async def create_upload_session(
         },
         traces_db,
     )
-    return {"session_id": session_id}

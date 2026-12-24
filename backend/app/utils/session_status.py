@@ -7,8 +7,11 @@ Tracks the full lifecycle: pending → complete | failed
 Deliberately simple — no ORM, no abstraction layers.
 Can be swapped for Redis/Postgres without changing the interface.
 """
+import hashlib
+import hmac
 import logging
 import os
+import secrets
 import sqlite3
 from datetime import datetime, timezone
 
@@ -35,9 +38,12 @@ def _get_conn(path: str) -> sqlite3.Connection:
             error_kind   TEXT,
             error_message TEXT,
             created_at   TEXT NOT NULL,
-            updated_at   TEXT NOT NULL
+            updated_at   TEXT NOT NULL,
+            delete_token_hash TEXT
         )
     """)
+    if "delete_token_hash" not in {r[1] for r in conn.execute("PRAGMA table_info(session_status)")}:
+        conn.execute("ALTER TABLE session_status ADD COLUMN delete_token_hash TEXT")
     return conn
 
 
@@ -45,17 +51,26 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def create_session_status(session_id: str) -> None:
-    """Insert a new session with status=pending. Idempotent (INSERT OR IGNORE)."""
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def create_session_status(session_id: str) -> str:
+    """Insert a new session with status=pending. Returns the delete token, which is shown once.
+
+    A session link can be shared, so knowing the id lets you read but must not let you delete.
+    """
+    token = secrets.token_urlsafe(24)
     path = _db_path()
     ts = _now()
     with _get_conn(path) as conn:
         conn.execute(
             "INSERT OR IGNORE INTO session_status"
-            " (session_id, status, created_at, updated_at) VALUES (?, 'pending', ?, ?)",
-            (session_id, ts, ts),
+            " (session_id, status, created_at, updated_at, delete_token_hash) VALUES (?, 'pending', ?, ?, ?)",
+            (session_id, ts, ts, _hash(token)),
         )
     logger.debug("Status created — session_id=%s status=pending", session_id)
+    return token
 
 
 def update_session_status(
@@ -123,6 +138,14 @@ def get_session_status(session_id: str) -> dict | None:
         "error_kind": row[1] or "",
         "error_message": row[2] or "",
     }
+
+
+def delete_token_matches(session_id: str, token: str) -> bool:
+    with _get_conn(_db_path()) as conn:
+        row = conn.execute(
+            "SELECT delete_token_hash FROM session_status WHERE session_id=?", (session_id,)
+        ).fetchone()
+    return bool(row and row[0]) and hmac.compare_digest(row[0], _hash(token))
 
 
 def delete_session_status(session_id: str) -> None:

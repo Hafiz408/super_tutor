@@ -40,7 +40,7 @@ def client():
 def test_valid_file_starts_pipeline(client, name):
     with (
         patch("app.routers.upload.extract_document", return_value=("Study text", True)),
-        patch("app.routers.upload.start_pipeline") as start,
+        patch("app.routers.upload.start_pipeline", return_value={"session_id": "x"}) as start,
     ):
         r = client.post(
             "/sessions/upload",
@@ -48,8 +48,8 @@ def test_valid_file_starts_pipeline(client, name):
             data={"tutoring_type": "advanced", "focus_prompt": "dates"},
         )
     assert r.status_code == 200
-    session_id, params, _ = start.call_args.args
-    assert r.json() == {"session_id": session_id}
+    _, params, _ = start.call_args.args
+    assert r.json() == {"session_id": "x"}
     assert params["document_text"] == "Study text"
     assert (params["source"], params["was_truncated"], params["focus_prompt"]) == (name, True, "dates")
 
