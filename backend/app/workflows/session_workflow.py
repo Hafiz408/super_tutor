@@ -131,7 +131,8 @@ async def _generate_title(
     try:
         logger.debug("Title generation start")
         result = await agent.arun(text[:800], session_id=_child_session_id("title", session_id))
-        title = (result.content or "").strip().strip('"').strip("'")
+        # Models sometimes add a comment below the title; keep only the title line.
+        title = (result.content or "").strip().split("\n")[0].lstrip("# ").strip("\"'* ")
         if title and _is_valid_title(title):
             logger.debug("Title generation done — title=%r", title)
             return title[:80]

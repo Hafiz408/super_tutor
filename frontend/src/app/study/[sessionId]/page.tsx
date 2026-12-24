@@ -18,6 +18,29 @@ const MODE_LABELS: Record<TutoringType, string> = {
 type ChatMessage = { role: "user" | "assistant"; content: string };
 
 /** Inline-only markdown (bold, italics, code) — safe inside buttons and headings. */
+/**
+ * AI output. Images are dropped: text hidden in a study source could make the model emit an
+ * image URL that carries session content to someone else's server as soon as it renders.
+ */
+function Markdown({ children }: { children: string }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm]}
+      disallowedElements={["img"]}
+      components={{
+        a: ({ href, children }) => (
+          <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+        ),
+        table: ({ children }) => (
+          <div className="overflow-x-auto"><table>{children}</table></div>
+        ),
+      }}
+    >
+      {children}
+    </ReactMarkdown>
+  );
+}
+
 function InlineMd({ children }: { children: string }) {
   return (
     <span className="whitespace-pre-line">
@@ -692,7 +715,7 @@ export default function StudyPage() {
           {/* Notes */}
           {activeTab === "notes" && (
             <article className="prose max-w-[72ch]">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{session.notes}</ReactMarkdown>
+              <Markdown>{session.notes}</Markdown>
             </article>
           )}
 
@@ -971,7 +994,7 @@ export default function StudyPage() {
                       ) : (
                         <div className="w-full max-w-[90%] rounded-2xl rounded-bl-sm px-3 py-2 text-sm leading-relaxed bg-zinc-100 text-zinc-900">
                           <div className="prose prose-sm max-w-none">
-                            <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                            <Markdown>{msg.content}</Markdown>
                           </div>
                           {/* Streaming cursor — shows while this is the active streaming message */}
                           {isTutorStreaming && i === tutorHistory.length - 1 && (
@@ -1168,7 +1191,7 @@ export default function StudyPage() {
                   >
                     {msg.role === "assistant" ? (
                       <div className="prose max-w-none [&_p:last-child]:mb-0">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                        <Markdown>{msg.content}</Markdown>
                       </div>
                     ) : msg.content}
                   </div>

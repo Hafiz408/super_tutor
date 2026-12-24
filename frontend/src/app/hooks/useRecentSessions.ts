@@ -4,7 +4,7 @@ import { clearSessionStorage, readDeleteToken, readJson, writeJson } from "@/app
 
 const STORAGE_KEY = "super_tutor_recent_sessions";
 const CHANGE_EVENT = "super_tutor_recent_sessions_changed";
-const MAX_SESSIONS = 5;
+const MAX_SESSIONS = 50;
 
 export interface StoredSession {
   session_id: string;

