@@ -19,7 +19,6 @@ openai==2.26.0
 groq==1.1.1
 mistralai==1.12.4
 tavily-python==0.7.22
-tenacity==9.1.4
 anthropic==0.84.0
 debugpy==1.8.20
 urllib3==2.8.1

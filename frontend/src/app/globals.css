@@ -140,12 +140,6 @@ html {
   perspective: 800px;
 }
 
-.flashcard-scene:focus-visible {
-  outline: 2px solid #2563eb;
-  outline-offset: 3px;
-  border-radius: 0.75rem;
-}
-
 .flashcard-inner {
   display: grid;
   min-height: 120px;

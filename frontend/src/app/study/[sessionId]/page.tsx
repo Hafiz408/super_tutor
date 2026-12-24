@@ -49,9 +49,6 @@ function Markdown({ children }: { children: string }) {
         a: ({ href, children }) => (
           <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
         ),
-        table: ({ children }) => (
-          <div className="overflow-x-auto"><table>{children}</table></div>
-        ),
       }}
     >
       {escapeMoney(children)}

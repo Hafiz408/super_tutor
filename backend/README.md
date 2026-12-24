@@ -16,7 +16,6 @@ FastAPI + [Agno](https://docs.agno.com) backend that powers the Super Tutor stud
 | Session + trace storage | SQLite (via `agno.db.sqlite.SqliteDb`) |
 | Observability UI | AgentOS (Agno control plane, off by default) |
 | Settings | pydantic-settings (`.env` file) |
-| Retry | tenacity |
 
 ---
 

@@ -147,15 +147,6 @@ async def _generate_title(
     return _extract_title(text)
 
 
-def _parse_json_safe(raw: str, fallback: list) -> list:
-    """Parse JSON from agent output, stripping markdown fences if present."""
-    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.MULTILINE)
-    try:
-        return json.loads(cleaned)
-    except (json.JSONDecodeError, ValueError):
-        return fallback
-
-
 def _child_session_id(kind: str, session_id: str) -> str | None:
     """Row id for an agent run, tied to its session so DELETE /sessions/{id} can find it."""
     return f"{kind}:{session_id}" if session_id else None
@@ -256,7 +247,7 @@ async def _research_step(step_input: StepInput, session_state: dict) -> StepOutp
 
     # The ResearchAgent instructs the model to return JSON {content, sources}.
     # Strip markdown fences and attempt to parse; fall back to treating the
-    # entire output as prose with no sources (matches research_agent._parse_json_safe).
+    # entire output as prose with no sources.
     raw = result.content
     cleaned = re.sub(r"```(?:json)?\s*", "", raw).strip()
     cleaned = re.sub(r"```\s*$", "", cleaned).strip()

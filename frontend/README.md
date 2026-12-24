@@ -86,7 +86,7 @@ Polls `GET /sessions/{id}` every 3 seconds.
 | `failed` | Show the message for `error_kind`, offer "Try again" |
 | 404 | "Session not found" |
 | 5xx, 429, network error | Treated as temporary; keep polling |
-| Nothing after 5 minutes | Offer "Keep waiting"; the session stays in Recent sessions |
+| Nothing after 5 minutes | Offer "Keep waiting"; the session stays in Your sessions |
 
 **Progress bar:** Steps come from `buildProgressSteps()`, based on the `input_mode`, `generate_flashcards` and `generate_quiz` query parameters. They are an estimate, not live backend progress.
 

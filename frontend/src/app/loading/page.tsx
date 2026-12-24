@@ -59,7 +59,7 @@ function LoadingContent() {
         setError({
           kind: "still_working",
           title: "This is taking longer than expected",
-          body: "Your session is still being prepared. You can keep waiting, or come back later from “Recent sessions” on the home page.",
+          body: "Your session is still being prepared. You can keep waiting, or come back later from “Your sessions” on the home page.",
         });
         return;
       }
