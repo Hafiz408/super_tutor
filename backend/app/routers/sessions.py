@@ -2,6 +2,7 @@ import asyncio
 import logging
 import uuid
 from typing import Annotated
+from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Request
 from fastapi.responses import JSONResponse
@@ -306,6 +307,15 @@ async def get_session(session_id: SessionId, traces_db: SqliteDb = Depends(get_t
 # POST /sessions/{session_id}/regenerate/{section}
 # ---------------------------------------------------------------------------
 
+# ponytail: in-process locks, enough for the single-process deployment the README requires;
+# move to a database lock if the backend ever runs several workers.
+_locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
+
+
+def _lock(session_id: str, name: str) -> asyncio.Lock:
+    return _locks.setdefault((session_id, name), asyncio.Lock())
+
+
 class RegenerateRequest(BaseModel):
     tutoring_type: TutoringType
 
@@ -321,6 +331,11 @@ async def regenerate_section(request: Request, session_id: SessionId, section: s
 
     _guard_session(session_id)
 
+    async with _lock(session_id, section):  # a second click waits, then gets the first one's result
+        return await _generate_section(session_id, section, body.tutoring_type, traces_db)
+
+
+async def _generate_section(session_id: str, section: str, tutoring_type: str, traces_db: SqliteDb) -> dict:
     wf = build_session_workflow(session_id=session_id, session_db=traces_db)
     existing = wf.get_session(session_id=session_id)
     if existing is None:
@@ -338,14 +353,14 @@ async def regenerate_section(request: Request, session_id: SessionId, section: s
 
     logger.info(
         "Generating %s — session_id=%s tutoring_type=%s",
-        section, session_id, body.tutoring_type,
+        section, session_id, tutoring_type,
     )
 
     step_input = StepInput(
         additional_data={
             "session_id": session_id,
             "traces_db": traces_db,
-            "tutoring_type": body.tutoring_type,
+            "tutoring_type": tutoring_type,
         }
     )
 
@@ -361,12 +376,13 @@ async def regenerate_section(request: Request, session_id: SessionId, section: s
 
     # Generation takes many seconds and the other section may have been saved meanwhile,
     # so write into a fresh copy instead of the one loaded before the model call.
-    latest = await asyncio.to_thread(wf.get_session, session_id=session_id)
-    if latest is None:
-        purge_if_deleted(traces_db, session_id)
-        raise HTTPException(status_code=404, detail="This session was deleted.")
-    latest.session_data["session_state"][section] = new_items
-    await wf.asave_session(session=latest)
+    async with _lock(session_id, "save"):
+        latest = await asyncio.to_thread(wf.get_session, session_id=session_id)
+        if latest is None:
+            purge_if_deleted(traces_db, session_id)
+            raise HTTPException(status_code=404, detail="This session was deleted.")
+        latest.session_data["session_state"][section] = new_items
+        await wf.asave_session(session=latest)
     purge_if_deleted(traces_db, session_id)
     logger.info(
         "Generation complete — session_id=%s section=%s count=%d",

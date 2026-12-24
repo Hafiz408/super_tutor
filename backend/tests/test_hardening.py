@@ -178,16 +178,20 @@ def test_simultaneous_generation_keeps_both_results():
         async def asave_session(self, session):
             stored.update(session.session_data)
 
+    calls = []
+
     def step(section, delay):
         async def run(_, state):
             await asyncio.sleep(delay)
+            calls.append(section)
             state[section] = [section]
         return run
 
     async def both():
         fn = sessions.regenerate_section.__wrapped__
         body = SimpleNamespace(tutoring_type="advanced")
-        await asyncio.gather(fn(None, "s", "flashcards", body, None), fn(None, "s", "quiz", body, None))
+        await asyncio.gather(fn(None, "s", "flashcards", body, None), fn(None, "s", "quiz", body, None),
+                             fn(None, "s", "quiz", body, None))
 
     with (
         patch.object(sessions, "_guard_session"),
@@ -199,6 +203,7 @@ def test_simultaneous_generation_keeps_both_results():
         asyncio.run(both())
     assert stored["session_state"]["flashcards"] == ["flashcards"]
     assert stored["session_state"]["quiz"] == ["quiz"]
+    assert sorted(calls) == ["flashcards", "quiz"]  # the double click did not pay twice
 
 
 def test_notes_failure_reason_reaches_the_user(stores, monkeypatch):
