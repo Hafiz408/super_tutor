@@ -9,6 +9,17 @@ body {
   color: #18181b;
 }
 
+/* ─── Keyboard focus ─────────────────────────────────────────────── */
+/* !important: utilities such as focus:outline-none must not hide it. */
+:focus-visible {
+  outline: 3px solid #18181b !important;
+  outline-offset: 2px !important;
+}
+
+html {
+  scroll-padding-top: 72px; /* keep focused items clear of the sticky header */
+}
+
 /* ─── Spinner ────────────────────────────────────────────────────── */
 @keyframes _spin {
   to { transform: rotate(360deg); }

@@ -72,16 +72,18 @@ export default function LandingPage() {
                   </span>
                 </Link>
                 {confirmingId === s.session_id ? (
-                  <span className="shrink-0 mr-2 flex items-center gap-1 text-sm">
+                  <span
+                    className="shrink-0 mr-2 flex items-center gap-1 text-sm"
+                    onKeyDown={(e) => e.key === "Escape" && setConfirmingId(null)}
+                  >
                     <button
-                      autoFocus
                       onClick={() => handleDelete(s.session_id)}
                       aria-label={`${confirmLabel}: ${s.source_title}`}
                       className="min-h-9 px-3 rounded-lg font-medium bg-red-700 text-white hover:bg-red-800"
                     >
                       {confirmLabel}
                     </button>
-                    <button onClick={() => setConfirmingId(null)} className="min-h-9 px-3 rounded-lg text-zinc-700 hover:bg-zinc-100">
+                    <button autoFocus onClick={() => setConfirmingId(null)} className="min-h-9 px-3 rounded-lg text-zinc-700 hover:bg-zinc-100">
                       Keep
                     </button>
                   </span>

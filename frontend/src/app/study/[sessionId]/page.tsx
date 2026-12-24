@@ -148,6 +148,8 @@ export default function StudyPage() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const bubbleRef = useRef<HTMLButtonElement>(null);
   const questionRef = useRef<HTMLParagraphElement>(null);
+  const nextRef = useRef<HTMLButtonElement>(null);
+  const scoreRef = useRef<HTMLHeadingElement>(null);
   const readerRef = useRef<ReadableStreamDefaultReader<Uint8Array> | null>(null);
 
   // Tutor tab state — independent of existing floating chat panel
@@ -377,11 +379,17 @@ export default function StudyPage() {
     }
   }
 
+  /** After the control that had focus is replaced, so keyboard users never lose their place. */
+  function focusSoon(ref: React.RefObject<HTMLElement | null>) {
+    setTimeout(() => ref.current?.focus(), 0);
+  }
+
   function selectAnswer(optionIndex: number) {
     if (answers[currentQ] !== null) return;
     const next = [...answers];
     next[currentQ] = optionIndex;
     setAnswers(next);
+    focusSoon(nextRef);
   }
 
   // Next unanswered question. When practising mistakes, the ones already right are skipped.
@@ -392,6 +400,7 @@ export default function StudyPage() {
     setAnswers(kept);
     setCurrentQ(kept.indexOf(null));
     setQuizPhase("answering");
+    focusSoon(questionRef);
   }
 
   function shareResults() {
@@ -403,6 +412,7 @@ export default function StudyPage() {
       missed ? ` Questions I got wrong:\n${missed}` : ""
     }`.slice(0, 5000); // the API's message limit
     selectTab("tutor");
+    focusSoon(tutorTextareaRef);
     if (isTutorStreaming) setTutorInput(message);
     else sendTutorMessage(message);
   }
@@ -410,9 +420,10 @@ export default function StudyPage() {
   function nextQuestion() {
     if (nextOpen !== -1) {
       setCurrentQ(nextOpen);
-      setTimeout(() => questionRef.current?.focus(), 0); // the Next button just disappeared
+      focusSoon(questionRef);
     } else {
       setQuizPhase("reviewing");
+      focusSoon(scoreRef);
     }
   }
 
@@ -844,7 +855,7 @@ export default function StudyPage() {
                       <p className="text-xs text-zinc-500">
                         Question {currentQ + 1} of {session.quiz.length}
                       </p>
-                      <p ref={questionRef} tabIndex={-1} className="text-base font-semibold text-zinc-900 outline-none">
+                      <p ref={questionRef} tabIndex={-1} className="text-base font-semibold text-zinc-900">
                         <InlineMd>{session.quiz[currentQ].question}</InlineMd>
                       </p>
 
@@ -863,6 +874,7 @@ export default function StudyPage() {
                               key={i}
                               onClick={() => selectAnswer(i)}
                               aria-disabled={answered}
+                              tabIndex={answered ? -1 : 0} // straight on to Next
                               className={`block w-full text-left px-4 py-3 border rounded-xl text-sm text-zinc-900 transition-colors ${answered ? "cursor-default" : ""} ${stateClass}`}
                             >
                               <InlineMd>{option}</InlineMd>
@@ -892,6 +904,7 @@ export default function StudyPage() {
 
                       {answers[currentQ] !== null && (
                         <button
+                          ref={nextRef}
                           onClick={nextQuestion}
                           className="self-start text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 px-4 py-2 rounded-lg transition-colors"
                         >
@@ -904,7 +917,7 @@ export default function StudyPage() {
                   {quizPhase === "reviewing" && (
                     <div className="flex flex-col gap-6">
                       <div>
-                        <h3 className="text-2xl font-bold text-zinc-900">
+                        <h3 ref={scoreRef} tabIndex={-1} className="text-2xl font-bold text-zinc-900">
                           You scored {correctCount} / {session.quiz.length}
                         </h3>
                         <p className="text-sm text-zinc-500 mt-1">Review your answers below.</p>

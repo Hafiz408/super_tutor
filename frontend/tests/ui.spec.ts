@@ -252,3 +252,18 @@ test("missed questions can be practised alone and are all sent to the tutor", as
   for (const n of [2, 3, 4, 5]) expect(sent).toContain(`Question ${n}?`);
   await expect(page.locator('[data-role="assistant"] br')).toHaveCount(2);
 });
+
+test("a double Enter on Delete does not delete, and answering moves focus to Next", async ({ page }) => {
+  await page.route("**/sessions/long1", (r) => r.fulfill({ json: LONG }));
+  await page.goto("/study/long1");
+  await page.getByRole("navigation", { name: "Study sections" }).getByRole("button", { name: "Quiz" }).click();
+  await page.getByRole("button", { name: "a", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: /next question/i })).toBeFocused();
+  await page.goto("/");
+  await page.getByRole("button", { name: "Delete Long" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Keep" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("link", { name: /long/i })).toBeVisible();
+});
