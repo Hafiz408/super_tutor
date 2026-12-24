@@ -4,7 +4,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Super Tutor",
-  description: "Turn any article into a complete study session",
+  description: "Turn articles, topics, documents and pasted text into notes, flashcards, quizzes and a personal tutor",
 };
 
 export const viewport: Viewport = {
@@ -33,13 +33,13 @@ export default function RootLayout({
           </Link>
         </header>
         {children}
-        <footer className="border-t border-zinc-100 py-4 text-center text-xs text-zinc-400">
+        <footer className="border-t border-zinc-100 py-4 text-center text-xs text-zinc-500">
           Made with ♥ by{" "}
           <a
             href="https://www.linkedin.com/in/hafiz408/"
             target="_blank"
             rel="noopener noreferrer"
-            className="text-blue-500 hover:text-blue-600 transition-colors"
+            className="text-blue-600 hover:text-blue-700 transition-colors"
           >
             Hafiz
           </a>

@@ -52,6 +52,19 @@ body {
   margin-bottom: 1rem;
 }
 
+/* Tailwind's reset removes list markers */
+.prose ul { list-style: disc; }
+.prose ol { list-style: decimal; }
+
+.prose {
+  overflow-wrap: break-word;
+}
+
+.prose pre {
+  overflow-x: auto;
+  margin-bottom: 1rem;
+}
+
 .prose li {
   margin-bottom: 0.25rem;
   line-height: 1.65;
@@ -85,6 +98,8 @@ body {
 
 /* Markdown tables in prose — required for ContentWriter flashcard output (CONTENT-02) */
 .prose table {
+  display: block; /* wide tables scroll instead of stretching the page */
+  overflow-x: auto;
   border-collapse: collapse;
   width: 100%;
   margin-bottom: 1rem;
@@ -112,6 +127,12 @@ body {
 /* ─── Flashcard flip ─────────────────────────────────────────────── */
 .flashcard-scene {
   perspective: 800px;
+}
+
+.flashcard-scene:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 3px;
+  border-radius: 0.75rem;
 }
 
 .flashcard-inner {
@@ -154,4 +175,18 @@ body {
 
 .toast-slide-up {
   animation: _toast-in 0.2s ease-out;
+}
+
+/* ─── Reduced motion ─────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  /* Slow the spinner rather than freezing it — it still signals progress */
+  .spinner { animation-duration: 3s; }
+  .animate-bounce, .toast-slide-up { animation: none; }
 }

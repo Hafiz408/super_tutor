@@ -1,7 +1,9 @@
 "use client";
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from "react";
+import { clearSessionStorage, readJson, writeJson } from "@/app/storage";
 
 const STORAGE_KEY = "super_tutor_recent_sessions";
+const CHANGE_EVENT = "super_tutor_recent_sessions_changed";
 const MAX_SESSIONS = 5;
 
 export interface StoredSession {
@@ -13,71 +15,73 @@ export interface StoredSession {
 }
 
 function readFromStorage(): StoredSession[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
+  const stored = readJson<StoredSession[]>(STORAGE_KEY, []);
+  return Array.isArray(stored) ? stored : [];
 }
 
 function writeToStorage(sessions: StoredSession[]): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(sessions));
-  } catch {
-    // Silently handle quota errors
-  }
+  writeJson(STORAGE_KEY, sessions);
+  window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
+function subscribe(onChange: () => void) {
+  window.addEventListener("storage", onChange); // other tabs
+  window.addEventListener(CHANGE_EVENT, onChange); // this tab
+  return () => {
+    window.removeEventListener("storage", onChange);
+    window.removeEventListener(CHANGE_EVENT, onChange);
+  };
+}
+
+// Snapshots must be referentially stable, so compare by JSON string.
+const getSnapshot = () => JSON.stringify(readFromStorage());
+const getServerSnapshot = () => "[]";
+
 export function useRecentSessions() {
-  const [sessions, setSessions] = useState<StoredSession[]>([]);
+  const raw = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  const sessions = useMemo<StoredSession[]>(() => JSON.parse(raw), [raw]);
   const [evictionToast, setEvictionToast] = useState(false);
   const evictionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    setSessions(readFromStorage());
     return () => {
       if (evictionTimerRef.current) clearTimeout(evictionTimerRef.current);
     };
   }, []);
 
   const saveSession = useCallback((entry: Omit<StoredSession, "saved_at">) => {
-    const current = readFromStorage();
     // Remove duplicate (same session_id) if already saved
-    const deduplicated = current.filter((s) => s.session_id !== entry.session_id);
-    const newEntry: StoredSession = { ...entry, saved_at: new Date().toISOString() };
-    const next = [newEntry, ...deduplicated];
+    const others = readFromStorage().filter((s) => s.session_id !== entry.session_id);
+    const next = [{ ...entry, saved_at: new Date().toISOString() }, ...others];
+    writeToStorage(next.slice(0, MAX_SESSIONS));
 
-    let evicted = false;
-    let trimmed = next;
-    if (next.length > MAX_SESSIONS) {
-      trimmed = next.slice(0, MAX_SESSIONS);
-      evicted = true;
-    }
-
-    writeToStorage(trimmed);
-    setSessions(trimmed);
-
-    if (evicted) {
+    const evicted = next.slice(MAX_SESSIONS);
+    if (evicted.length > 0) {
+      // Local data only — the session still exists on the server and its link keeps working
+      evicted.forEach((s) => clearSessionStorage(s.session_id));
       setEvictionToast(true);
       if (evictionTimerRef.current) clearTimeout(evictionTimerRef.current);
       evictionTimerRef.current = setTimeout(() => setEvictionToast(false), 3000);
     }
   }, []);
 
-  const removeSession = useCallback((session_id: string) => {
-    const updated = readFromStorage().filter((s) => s.session_id !== session_id);
-    writeToStorage(updated);
-    setSessions(updated);
-    // Clean up cached session detail and chat history
-    try {
-      localStorage.removeItem(`session:${session_id}`);
-      localStorage.removeItem(`chat:${session_id}`);
-    } catch {
-      // Ignore storage errors
-    }
+  /** Drop a session from this browser only. */
+  const forgetSession = useCallback((session_id: string) => {
+    writeToStorage(readFromStorage().filter((s) => s.session_id !== session_id));
+    clearSessionStorage(session_id);
   }, []);
 
-  return { sessions, saveSession, removeSession, evictionToast };
+  /** Delete a session from the server, then from this browser. Returns false if the server delete failed. */
+  const removeSession = useCallback(async (session_id: string): Promise<boolean> => {
+    try {
+      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/sessions/${session_id}`, { method: "DELETE" });
+      if (!res.ok && res.status !== 404) return false;
+    } catch {
+      return false;
+    }
+    forgetSession(session_id);
+    return true;
+  }, [forgetSession]);
+
+  return { sessions, saveSession, forgetSession, removeSession, evictionToast };
 }

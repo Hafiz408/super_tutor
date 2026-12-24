@@ -1,4 +1,5 @@
 "use client";
+import { useState } from "react";
 import Link from "next/link";
 import { useRecentSessions } from "@/app/hooks/useRecentSessions";
 
@@ -22,6 +23,18 @@ const FEATURES = [
 
 export default function LandingPage() {
   const { sessions, removeSession } = useRecentSessions();
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [deleteFailed, setDeleteFailed] = useState(false);
+
+  // Deleting is permanent, so the first press only asks for confirmation.
+  async function handleDelete(id: string) {
+    if (confirmingId !== id) {
+      setConfirmingId(id);
+      return;
+    }
+    setConfirmingId(null);
+    setDeleteFailed(!(await removeSession(id)));
+  }
 
   return (
     <main className="max-w-3xl mx-auto px-5 flex flex-col" style={{ minHeight: "calc(100vh - 96px)" }}>
@@ -31,12 +44,12 @@ export default function LandingPage() {
           AI-powered study companion
         </p>
         <h1 className="text-4xl sm:text-5xl font-bold text-zinc-900 leading-tight tracking-tight max-w-xl">
-          Turn any article into a complete study session
+          Turn anything you read into a complete study session
         </h1>
         <p className="text-base text-zinc-500 max-w-md mt-5 leading-relaxed">
-          Super Tutor transforms any article or doc URL into structured notes,
-          interactive flashcards, and a quiz — tailored to your learning style,
-          ready in under a minute.
+          Give Super Tutor a web link, a topic, a PDF or Word file, or pasted text.
+          Get structured notes, flashcards, a quiz and a personal tutor — tailored
+          to how you like to learn.
         </p>
         <Link
           href="/create"
@@ -58,7 +71,7 @@ export default function LandingPage() {
               className="border border-zinc-200 rounded-xl p-5 bg-white"
             >
               <div className="flex items-center gap-2 mb-2">
-                <span className="text-2xl">{card.icon}</span>
+                <span className="text-2xl" aria-hidden="true">{card.icon}</span>
                 <h3 className="font-semibold text-zinc-900 text-sm">{card.title}</h3>
               </div>
               <p className="text-sm text-zinc-500 leading-relaxed">{card.body}</p>
@@ -73,6 +86,11 @@ export default function LandingPage() {
           <h2 className="text-sm font-semibold text-zinc-500 uppercase tracking-wide mb-3">
             Recent sessions
           </h2>
+          {deleteFailed && (
+            <p role="alert" className="text-sm text-red-700 mb-3">
+              That session couldn&apos;t be deleted. Check your connection and try again.
+            </p>
+          )}
           <div className="flex flex-col gap-2">
             {sessions.map((s) => (
               <div key={s.session_id} className="group relative flex items-center border border-zinc-200 rounded-xl bg-white hover:border-zinc-300 hover:bg-zinc-50 transition-colors">
@@ -83,18 +101,25 @@ export default function LandingPage() {
                   <span className="text-sm font-medium text-zinc-900 truncate max-w-[70%]">
                     {s.source_title}
                   </span>
-                  <span className="text-xs text-zinc-400 shrink-0 ml-3">
+                  <span className="text-xs text-zinc-500 shrink-0 ml-3">
                     {new Date(s.saved_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
                   </span>
                 </Link>
                 <button
-                  onClick={() => removeSession(s.session_id)}
-                  aria-label="Discard session"
-                  className="shrink-0 mr-2 p-1.5 rounded-lg text-zinc-300 hover:text-zinc-600 hover:bg-zinc-100 opacity-0 group-hover:opacity-100 transition-opacity"
+                  onClick={() => handleDelete(s.session_id)}
+                  onBlur={() => setConfirmingId(null)}
+                  aria-label={`${confirmingId === s.session_id ? "Confirm: permanently delete" : "Delete"} ${s.source_title}`}
+                  className={`shrink-0 mr-2 min-w-9 min-h-9 px-2 inline-flex items-center justify-center rounded-lg text-xs font-medium transition-colors ${
+                    confirmingId === s.session_id
+                      ? "bg-red-700 text-white"
+                      : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
+                  }`}
                 >
-                  <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
-                  </svg>
+                  {confirmingId === s.session_id ? "Delete?" : (
+                    <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
+                    </svg>
+                  )}
                 </button>
               </div>
             ))}
