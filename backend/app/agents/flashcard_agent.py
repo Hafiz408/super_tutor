@@ -1,6 +1,6 @@
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from app.agents.guardrails import UNTRUSTED_SOURCE_RULE, validate_substantive_output
+from app.agents.guardrails import SOURCE_RULES, validate_substantive_output
 from app.agents.model_factory import get_model
 from app.agents.personas import PERSONAS
 
@@ -26,5 +26,5 @@ Generate 8-12 flashcards covering the key concepts.
 Test the ideas that matter, not obscure vocabulary. Use the same names and abbreviations as the source.
 If a card gives warning signs, emergency steps or any other list, include every item in the source, or write "for example".
 Write equations as LaTeX between single $ signs, with every backslash doubled so the JSON is valid.
-Adapt vocabulary and complexity to match your role above.""" + UNTRUSTED_SOURCE_RULE,
+Adapt vocabulary and complexity to match your role above.""" + SOURCE_RULES,
     )

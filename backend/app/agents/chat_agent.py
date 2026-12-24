@@ -1,6 +1,6 @@
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from app.agents.guardrails import PROMPT_INJECTION_GUARDRAIL, UNTRUSTED_SOURCE_RULE, validate_nonempty_output
+from app.agents.guardrails import PROMPT_INJECTION_GUARDRAIL, SOURCE_RULES, validate_nonempty_output
 from app.agents.model_factory import get_model
 from app.agents.personas import PERSONAS
 from app.config import get_settings
@@ -37,5 +37,5 @@ two or three sentences is usually enough. Only elaborate if the student explicit
 
 --- SESSION MATERIAL ---
 {notes}
---- END MATERIAL ---""" + UNTRUSTED_SOURCE_RULE,
+--- END MATERIAL ---""" + SOURCE_RULES,
     )

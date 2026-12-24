@@ -1,6 +1,6 @@
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from app.agents.guardrails import UNTRUSTED_SOURCE_RULE, validate_substantive_output
+from app.agents.guardrails import SOURCE_RULES, validate_substantive_output
 from app.agents.model_factory import get_model
 from app.agents.personas import PERSONAS
 
@@ -35,7 +35,7 @@ Rules:
 - All four options must be plausible and similar in length and detail: the right one must not stand out
 - Write equations as LaTeX between single $ signs, with every backslash doubled so the JSON is valid
 - Generate 8-10 questions covering different concepts
-- Adapt vocabulary and difficulty to match your role above.""" + UNTRUSTED_SOURCE_RULE,
+- Adapt vocabulary and difficulty to match your role above.""" + SOURCE_RULES,
     )
 
 
@@ -49,5 +49,5 @@ def build_quiz_checker(db: SqliteDb | None = None) -> Agent:
         instructions="""You check a quiz against study material.
 For each question, in order, decide which option the material supports, using only the material.
 Return ONLY a JSON array with one integer per question: the 0-based index of the right option,
-or -1 if none is right, more than one could be right, or the material does not settle it.""" + UNTRUSTED_SOURCE_RULE,
+or -1 if none is right, more than one could be right, or the material does not settle it.""" + SOURCE_RULES,
     )

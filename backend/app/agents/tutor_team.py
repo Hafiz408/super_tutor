@@ -43,7 +43,7 @@ logger = logging.getLogger("super_tutor.tutor_team")
 
 from app.agents.guardrails import (
     PROMPT_INJECTION_GUARDRAIL,
-    UNTRUSTED_SOURCE_RULE,
+    SOURCE_RULES,
     TopicRelevanceGuardrail,
     validate_nonempty_output,
 )
@@ -116,7 +116,7 @@ def build_tutor_team(
 
     persona = (
         f"HOW TO SPEAK TO THIS STUDENT (applies to everything you write):\n"
-        f"{PERSONAS[tutoring_type]}{UNTRUSTED_SOURCE_RULE}\n"
+        f"{PERSONAS[tutoring_type]}{SOURCE_RULES}\n"
         f"Write equations as LaTeX between $ signs. Use only comparisons that are physically accurate.\n\n"
     )
     active_model = model if model is not None else get_model()

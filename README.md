@@ -187,7 +187,7 @@ Key properties:
 | Guardrail | Scope | Hook Type | What It Does |
 |-----------|-------|-----------|-------------|
 | `PromptInjectionGuardrail` | Chat, tutor and research agents | pre-hook | Blocks common injection phrases in what a student types |
-| `UNTRUSTED_SOURCE_RULE` | Every agent that reads source material | instruction | Treats commands found in study material as text, not instructions |
+| `SOURCE_RULES` | Every agent that reads source material | instruction | Treats commands found in study material as text, not instructions; copies numbers and conditions exactly |
 | `validate_substantive_output` | Notes, flashcard, quiz and research agents | post-hook | Rejects empty or suspiciously short responses |
 | `TopicRelevanceGuardrail` | TutorTeam | pre-hook (Team) | Rejects off-topic messages before coordinator dispatch, using session content as judge context |
 | `validate_nonempty_output` | Chat, TutorTeam | post-hook | Rejects empty replies |

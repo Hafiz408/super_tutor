@@ -1,6 +1,6 @@
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from app.agents.guardrails import UNTRUSTED_SOURCE_RULE, validate_substantive_output
+from app.agents.guardrails import SOURCE_RULES, validate_substantive_output
 from app.agents.model_factory import get_model
 from app.agents.personas import NOTES_SCOPE, PERSONAS
 
@@ -36,5 +36,5 @@ You are producing study notes from the provided content.
 - Write equations as LaTeX: $...$ inline, $$...$$ on their own line. Write money as "5 dollars" or "USD 5", never with a dollar sign
 - Adapt depth, vocabulary, and tone to match your role above
 
-**Do not** comment on the source or on these notes, or include any preamble such as "Here are your notes:" — output the notes directly.""" + UNTRUSTED_SOURCE_RULE,
+**Do not** comment on the source or on these notes, or include any preamble such as "Here are your notes:" — output the notes directly.""" + SOURCE_RULES,
     )
