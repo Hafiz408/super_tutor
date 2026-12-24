@@ -374,3 +374,31 @@ def test_failed_generation_after_delete_leaves_nothing_behind(stores):
     ):
         r = _app(sessions.router, "/sessions", stores).post("/sessions/s1/regenerate/quiz", json={"tutoring_type": "advanced"})
     assert r.status_code == 500 and _ids(stores) == set()
+
+
+@pytest.mark.parametrize("raw,front", [
+    (r'"if x {\n\treturn 1\n}"', "if x {\n\treturn 1\n}"),
+    (r'"$a \neq b \times \rho$"', r"$a \neq b \times \rho$"),
+    (r'"\underline{x} caf\u00e9"', r"\underline{x} café"),
+])
+def test_backslash_repair_leaves_code_and_escapes_alone(raw, front):
+    assert _parse_items(f'[{{"front": {raw}, "back": "b"}}]', Flashcard)[0]["front"] == front
+
+
+def test_an_early_blank_line_does_not_cost_the_rest_of_the_text():
+    from app.extraction.document_extractor import soft_truncate
+    text, cut = soft_truncate("Title\n\n" + "a line of transcript\n" * 5000)
+    assert cut and len(text) > 25_000
+
+
+def test_startup_erases_text_of_sessions_killed_midway(stores):
+    from app import main
+    session_status.create_session_status("dead")
+    session_status.create_session_status("done")
+    session_status.update_session_status("done", "complete")
+    for row in ("notes:dead", "done"):
+        _insert(stores, row)
+    with patch.object(main, "_traces_db", stores), TestClient(main.app):
+        pass
+    assert _ids(stores) == {"done"}
+    assert session_status.get_session_status("dead")["status"] == "failed"

@@ -97,6 +97,11 @@ def update_session_status(
     )
 
 
+def pending_session_ids() -> list[str]:
+    with _get_conn(_db_path()) as conn:
+        return [r[0] for r in conn.execute("SELECT session_id FROM session_status WHERE status='pending'")]
+
+
 def mark_stale_sessions_failed(stale_after_seconds: int = 3700) -> int:
     """
     Mark any session that has been 'pending' for longer than stale_after_seconds as 'failed'.

@@ -149,10 +149,10 @@ def soft_truncate(text: str) -> tuple[str, bool]:
         return text, False
 
     # Prefer paragraph boundary
-    boundary = text.rfind("\n\n", 0, limit)
+    boundary = text.rfind("\n\n", limit // 2, limit)  # a lone early blank line must not cost the rest
     if boundary == -1:
         # Fall back to sentence boundary
-        boundary = text.rfind(". ", 0, limit)
+        boundary = text.rfind(". ", limit // 2, limit)
     if boundary == -1:
         # Hard cut as last resort
         boundary = limit

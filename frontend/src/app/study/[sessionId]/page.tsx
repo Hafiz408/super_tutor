@@ -84,8 +84,19 @@ interface QuizProgress {
 
 function showLatestQuestion(log: HTMLDivElement | null) {
   const questions = log?.querySelectorAll<HTMLElement>('[data-role="user"]');
-  if (log && questions?.length) log.scrollTop = questions[questions.length - 1].offsetTop - 12;
+  if (!log || !questions?.length) return;
+  // Runs on every streamed token: once the student scrolls, leave them be until the next question.
+  if (log.dataset.question !== String(questions.length)) {
+    log.dataset.question = String(questions.length);
+    delete log.dataset.scrolled;
+  }
+  if (!log.dataset.scrolled) log.scrollTop = questions[questions.length - 1].offsetTop - 12;
 }
+
+const markScrolled = (e: React.SyntheticEvent<HTMLElement>) => {
+  e.currentTarget.dataset.scrolled = "true";
+};
+const scrollWatchers = { onWheel: markScrolled, onTouchMove: markScrolled, onPointerDown: markScrolled, onKeyDown: markScrolled };
 
 type Tab = "notes" | "flashcards" | "quiz" | "tutor";
 
@@ -1075,7 +1086,7 @@ export default function StudyPage() {
                 </button>
               </div>
               {/* Message list */}
-              <div ref={tutorLogRef} role="log" aria-label="Conversation" className="relative flex-1 overflow-y-auto px-4 py-4 flex flex-col gap-3">
+              <div ref={tutorLogRef} {...scrollWatchers} role="log" tabIndex={0} aria-label="Conversation" className="relative flex-1 overflow-y-auto px-4 py-4 flex flex-col gap-3">
                 {/* Persona-adapted intro — always shown as first tutor bubble, survives reset */}
                 {session?.chat_intro && (
                   <div className="flex justify-start">
@@ -1267,7 +1278,7 @@ export default function StudyPage() {
             </div>
 
             {/* Message list */}
-            <div ref={chatLogRef} role="log" aria-label="Conversation" className="relative flex-1 overflow-y-auto px-4 py-4 flex flex-col gap-3">
+            <div ref={chatLogRef} {...scrollWatchers} role="log" tabIndex={0} aria-label="Conversation" className="relative flex-1 overflow-y-auto px-4 py-4 flex flex-col gap-3">
               {/* Persona-adapted intro — always shown as first assistant bubble */}
               {session.chat_intro && (
                 <div className="flex justify-start">

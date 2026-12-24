@@ -179,12 +179,21 @@ def _with_focus(content: str, focus_prompt: str) -> str:
     return f"Content:\n{content}\n\nFocus on: {focus_prompt}" if focus_prompt else f"Content:\n{content}"
 
 
+# A backslash that starts a LaTeX command rather than a JSON escape. \t and \n are real escapes
+# (tab-indented code, line breaks), so after those only known commands count.
+_LONE_BACKSLASH = re.compile(
+    r'(?<!\\)\\(?=[bfr][a-zA-Z]|u(?![0-9a-fA-F]{4})'
+    r'|(?:t(?:ext\w*|imes|heta|an|au|o|riangle)|n(?:eq?|abla|u|ot|otin))(?![a-zA-Z])'
+    r'|[^"\\/bfnrtu])'
+)
+
+
 def _parse_items(raw: str, model: type[BaseModel]) -> list[dict]:
     """Parse a JSON array from an agent, dropping malformed items the UI could not render."""
     raw = re.sub(r"^```(?:json)?\s*", "", raw.strip())
     raw = re.sub(r"\s*```$", "", raw)
     # LaTeX written with single backslashes (\\sqrt, \\text) is invalid JSON, or silently becomes a tab.
-    raw = re.sub(r'(?<!\\)\\(?=[bft][a-zA-Z]{2}|[^"\\/bfnrtu])', r"\\\\", raw)
+    raw = _LONE_BACKSLASH.sub(r"\\\\", raw)
     items = json.loads(raw)
     if not isinstance(items, list):
         raise ValueError("Agent output is not a JSON array")

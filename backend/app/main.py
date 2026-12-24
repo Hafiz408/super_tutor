@@ -44,8 +44,10 @@ async def lifespan(app: FastAPI):
     )
     app.state.traces_db = _traces_db
     # Clean up sessions that were left pending by a previous crash
-    from app.utils.session_status import mark_stale_sessions_failed
+    from app.utils.session_status import delete_session_rows, mark_stale_sessions_failed, pending_session_ids
     # Pipelines live in this process, so anything still pending at startup is dead.
+    for session_id in pending_session_ids():  # killed before they could clean up after themselves
+        delete_session_rows(_traces_db, session_id)
     mark_stale_sessions_failed(stale_after_seconds=0)
     yield
     # Graceful shutdown: wait up to 60s for in-flight background tasks to finish.

@@ -286,3 +286,37 @@ test("at 200% zoom the tutor's typing box is on screen without scrolling", async
   await expect(page.getByPlaceholder(/ask your tutor/i)).toBeInViewport({ ratio: 1 });
   await expect(page.getByRole("log").first()).toBeInViewport({ ratio: 1 });
 });
+
+test("scrolling a tutor reply while it streams is not undone", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 500 });
+  await page.route("**/sessions/long1", (r) => r.fulfill({ json: LONG }));
+  await page.addInitScript(() => {
+    const real = window.fetch;
+    window.fetch = async (url, init) => {
+      if (!String(url).includes("/tutor/")) return real(url, init);
+      const enc = new TextEncoder();
+      return new Response(new ReadableStream({
+        async start(c) {
+          for (let i = 0; i < 60; i++) {
+            c.enqueue(enc.encode(`event: token\ndata: {"token": "Line ${i} of the reply.\\n\\n"}\n\n`));
+            await new Promise((done) => setTimeout(done, 40));
+          }
+          c.close();
+        },
+      }));
+    };
+  });
+  await page.goto("/study/long1");
+  await page.getByRole("navigation", { name: "Study sections" }).getByRole("button", { name: "Tutor" }).click();
+  await page.getByPlaceholder(/ask your tutor/i).fill("Explain");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("Line 25 of")).toBeAttached();
+  const log = page.getByRole("log").first();
+  await log.hover();
+  await page.mouse.wheel(0, 300);
+  await page.waitForTimeout(400);
+  const before = await log.evaluate((e) => e.scrollTop);
+  expect(before).toBeGreaterThan(200);
+  await expect(page.getByText("Line 45 of")).toBeAttached();
+  expect(await log.evaluate((e) => e.scrollTop)).toBe(before);
+});
