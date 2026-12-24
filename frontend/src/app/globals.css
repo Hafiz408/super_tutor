@@ -137,6 +137,7 @@ body {
 
 .flashcard-inner {
   display: grid;
+  min-height: 120px;
   width: 100%;
   transition: transform 0.3s ease-in-out;
   transform-style: preserve-3d;

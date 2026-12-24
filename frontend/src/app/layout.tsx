@@ -3,7 +3,7 @@ import Link from "next/link";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Super Tutor",
+  // No title here: it would override the <title> each page renders after client-side navigation
   description: "Turn articles, topics, documents and pasted text into notes, flashcards, quizzes and a personal tutor",
 };
 

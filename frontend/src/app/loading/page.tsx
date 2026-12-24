@@ -84,9 +84,7 @@ function LoadingContent() {
 
         if (data.status === "complete") {
           clearInterval(stepTimerRef.current!);
-          // Strip the lifecycle `status` field before caching as SessionResult
-          const { status: _status, ...sessionData } = data;
-          writeJson(`session:${sessionId}`, sessionData);
+          writeJson(`session:${sessionId}`, data);
           clearDraft();
           setStepIndex(steps.length - 1);
           setTimeout(() => router.push(`/study/${sessionId}`), 400);
@@ -212,8 +210,11 @@ function LoadingContent() {
 
 export default function LoadingPage() {
   return (
-    <Suspense>
-      <LoadingContent />
-    </Suspense>
+    <>
+      <title>Preparing your session · Super Tutor</title>
+      <Suspense>
+        <LoadingContent />
+      </Suspense>
+    </>
   );
 }

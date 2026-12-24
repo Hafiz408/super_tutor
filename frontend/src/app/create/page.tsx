@@ -5,7 +5,7 @@ import Link from "next/link";
 import { SessionType, TutoringType, SessionRequest } from "@/types/session";
 import { useRecentSessions } from "@/app/hooks/useRecentSessions";
 import { UserError, NETWORK_ERROR, describeFailure, errorLabel } from "@/app/errors";
-import { readDraft, writeDraft } from "@/app/storage";
+import { readDraft, writeDeleteToken, writeDraft } from "@/app/storage";
 
 const INPUT_MODES: { id: SessionType; label: string }[] = [
   { id: "url", label: "Web link" },
@@ -134,7 +134,8 @@ function CreateForm() {
         setIsSubmitting(false);
         return;
       }
-      const { session_id } = await res.json();
+      const { session_id, delete_token } = await res.json();
+      if (delete_token) writeDeleteToken(session_id, delete_token);
 
       const draftToKeep: Draft = {
         tutoringType: selectedMode, inputMode, url, topic, pasteText, focusPrompt, generateFlashcards, generateQuiz,
@@ -384,8 +385,11 @@ function CreateForm() {
 
 export default function CreatePage() {
   return (
-    <Suspense>
-      <CreateForm />
-    </Suspense>
+    <>
+      <title>Create a study session · Super Tutor</title>
+      <Suspense>
+        <CreateForm />
+      </Suspense>
+    </>
   );
 }

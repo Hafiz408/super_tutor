@@ -18,10 +18,17 @@ export function writeJson(key: string, value: unknown): void {
 
 const SESSION_KEYS = ["session", "chat", "chat_reset_id", "tutor_history", "tutor_intro_seen", "tutor_reset_id"];
 
-/** Remove everything this browser stores about one session. */
-export function clearSessionStorage(sessionId: string): void {
+const deleteTokenKey = (sessionId: string) => `delete_token:${sessionId}`;
+
+/** Proof that this browser created the session; the backend requires it to delete one. */
+export const readDeleteToken = (sessionId: string) => readJson<string | null>(deleteTokenKey(sessionId), null);
+export const writeDeleteToken = (sessionId: string, token: string) => writeJson(deleteTokenKey(sessionId), token);
+
+/** Remove what this browser stores about one session, optionally keeping the right to delete it later. */
+export function clearSessionStorage(sessionId: string, { keepDeleteToken = false } = {}): void {
   try {
     SESSION_KEYS.forEach((k) => localStorage.removeItem(`${k}:${sessionId}`));
+    if (!keepDeleteToken) localStorage.removeItem(deleteTokenKey(sessionId));
   } catch {
     // Storage blocked — nothing to clear
   }
