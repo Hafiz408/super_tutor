@@ -13,7 +13,7 @@ from app.agents.tutor_team import build_tutor_team, is_rate_limit_error, TUTOR_T
 from app.agents.model_factory import get_fallback_model
 from app.dependencies import get_traces_db, limiter
 from app.config import get_settings
-from app.utils.session_status import get_session_status, purge_if_deleted
+from app.utils.session_status import is_deleted, purge_if_deleted
 from app.workflows.session_workflow import build_session_workflow
 
 logger = logging.getLogger("super_tutor.tutor")
@@ -40,6 +40,9 @@ async def tutor_stream(
     CRITICAL: Uses team.arun(stream=True) — a native async generator in agno 2.5.8.
     Do NOT use asyncio.to_thread here (RESEARCH.md Pitfall 1: breaks streaming).
     """
+    if is_deleted(session_id):
+        raise HTTPException(status_code=404, detail="This session was deleted.")
+
     # Load session from SQLite session state — authoritative source.
     try:
         wf = build_session_workflow(session_id=session_id, session_db=traces_db)
@@ -130,8 +133,6 @@ async def tutor_stream(
                 raise InputCheckError("Message is not related to the session topic.")
             raise RuntimeError(err_str or "team_run_error")
 
-    existed = get_session_status(session_id) is not None
-
     async def event_generator() -> AsyncGenerator[dict, None]:
         yield {"event": "stream_start", "data": json.dumps({})}
         try:
@@ -166,6 +167,6 @@ async def tutor_stream(
             )
             yield {"event": "error", "data": json.dumps({"error": message})}
         finally:
-            purge_if_deleted(traces_db, session_id, existed)
+            purge_if_deleted(traces_db, session_id)
 
     return EventSourceResponse(event_generator())

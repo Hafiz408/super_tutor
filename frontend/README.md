@@ -98,6 +98,8 @@ Polls `GET /sessions/{id}` every 3 seconds.
 
 The main study view, loaded from `localStorage`, falling back to `GET /sessions/{id}`. Four tabs plus an optional chat panel.
 
+Notes and flashcards can be shared (copy link) and printed; the print stylesheet shows each card with its answer. AI output renders maths with KaTeX and never loads images.
+
 ```mermaid
 flowchart TD
     A[Load session from localStorage,\nthen backend] --> B{session found?}
@@ -140,6 +142,7 @@ flowchart TD
 - Sends only `{message, tutoring_type, session_id, tutor_reset_id}` — source content and notes are loaded server-side
 - Shows the persona-adapted `chat_intro` as the first message (no backend call)
 - `tutor_reset_id` is persisted in `localStorage` (`tutor_reset_id:{sessionId}`); changing it starts a fresh conversation in SQLite without losing old history rows
+- "Go over it with the tutor" sends the first-try score and every missed question; "Practise the N I missed" replays only those
 - Tutor history is persisted to `localStorage` as `tutor_history:{sessionId}`
 - Handles SSE events: `stream_start`, `token`, `done`, `rejected` (off-topic guardrail), `error`
 

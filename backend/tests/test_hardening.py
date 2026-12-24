@@ -237,8 +237,10 @@ def test_row_written_after_delete_is_purged(stores):
     _insert(stores, "chat:gone:abc")
     session_status.create_session_status("kept")
     _insert(stores, "chat:kept:abc")
-    session_status.purge_if_deleted(stores, "gone", existed=True)
-    session_status.purge_if_deleted(stores, "kept", existed=True)
+    session_status.create_session_status("gone")
+    session_status.mark_session_deleted("gone")
+    session_status.purge_if_deleted(stores, "gone")
+    session_status.purge_if_deleted(stores, "kept")
     assert _ids(stores) == {"chat:kept:abc"}
 
 
@@ -335,7 +337,7 @@ def test_chat_erases_a_session_only_if_it_was_deleted_meanwhile(stores, deleted_
 
     async def arun(*a, **k):
         if deleted_midway:
-            session_status.delete_session_status("s1")
+            session_status.mark_session_deleted("s1")
         yield SimpleNamespace(event="RunContent", content="ok")
 
     async def rename(**k): ...
@@ -347,3 +349,12 @@ def test_chat_erases_a_session_only_if_it_was_deleted_meanwhile(stores, deleted_
         _app(chat.router, "/chat", stores).post("/chat/stream", json={
             "message": "hi", "session_id": "s1", "chat_reset_id": "a" * 32, "tutoring_type": "advanced"})
     assert _ids(stores) == rows
+
+
+def test_deleted_session_refuses_new_messages(stores):
+    session_status.create_session_status("s1")
+    session_status.mark_session_deleted("s1")
+    body = {"message": "hi", "session_id": "s1", "tutoring_type": "advanced", "chat_reset_id": "a" * 32, "tutor_reset_id": "a" * 32}
+    assert _app(chat.router, "/chat", stores).post("/chat/stream", json=body).status_code == 404
+    assert _app(tutor.router, "/tutor", stores).post("/tutor/s1/stream", json=body).status_code == 404
+    assert _app(sessions.router, "/sessions", stores).get("/sessions/s1").status_code == 404

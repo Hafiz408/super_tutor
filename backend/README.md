@@ -181,7 +181,7 @@ flowchart LR
 | **QuizMaster** | "Quiz me", MCQ answers, quiz tab score sharing |
 | **ContentWriter** | Flashcard/notes/quiz generation requests in chat |
 | **Advisor** | Progress questions ("how am I doing?", "what should I focus on?") |
-| **Researcher** | Requests to go deeper or find external information |
+| **Researcher** | Only when the student asks to search ("look it up", "go deeper"). Queries go to Tavily and must not contain personal details |
 
 **Key design decisions:**
 - `session_state` seeded with `source_content` + `notes` at construction; `add_session_state_to_context=True` injects a `<session_state>` block into every specialist's system message
@@ -202,6 +202,8 @@ flowchart LR
     P --> Q[quiz\nif requested]
     F & Q --> T[title]
 ```
+
+**Quiz answers are checked twice.** The model writes the right answer as text (`QuizDraft`) and the server shuffles the options, because models asked for an answer position sometimes give the wrong one. `QuizChecker` then answers the quiz from the full source without seeing the key, and questions it disagrees on are dropped.
 
 Cards and quizzes are made from the notes, except in the `advanced` style, which uses the full source.
 

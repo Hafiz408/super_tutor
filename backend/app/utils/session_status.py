@@ -134,7 +134,7 @@ def get_session_status(session_id: str) -> dict | None:
             " FROM session_status WHERE session_id=?",
             (session_id,),
         ).fetchone()
-    if row is None:
+    if row is None or row[0] == "deleted":
         return None
     return {
         "status": row[0],
@@ -151,9 +151,20 @@ def delete_token_matches(session_id: str, token: str) -> bool:
     return bool(row and row[0]) and hmac.compare_digest(row[0], _hash(token))
 
 
-def delete_session_status(session_id: str) -> None:
+def mark_session_deleted(session_id: str) -> None:
+    """Keep a contentless marker, so "deleted" is never confused with "status database lost"."""
     with _get_conn(_db_path()) as conn:
-        conn.execute("DELETE FROM session_status WHERE session_id=?", (session_id,))
+        conn.execute(
+            "UPDATE session_status SET status='deleted', error_kind=NULL, error_message=NULL,"
+            " delete_token_hash=NULL, updated_at=? WHERE session_id=?",
+            (_now(), session_id),
+        )
+
+
+def is_deleted(session_id: str) -> bool:
+    with _get_conn(_db_path()) as conn:
+        row = conn.execute("SELECT status FROM session_status WHERE session_id=?", (session_id,)).fetchone()
+    return bool(row) and row[0] == "deleted"
 
 
 def delete_session_rows(traces_db: SqliteDb, session_id: str) -> None:
@@ -172,11 +183,7 @@ def delete_session_rows(traces_db: SqliteDb, session_id: str) -> None:
         )
 
 
-def purge_if_deleted(traces_db: SqliteDb, session_id: str, existed: bool) -> None:
-    """Call after an AI run: it saves its row at the end, even if the session was deleted meanwhile.
-
-    `existed` is whether the status row was there when the run began. Without it, losing the
-    status database would make every chat message look like a deletion and erase the session.
-    """
-    if existed and get_session_status(session_id) is None:
+def purge_if_deleted(traces_db: SqliteDb, session_id: str) -> None:
+    """Call after an AI run: it saves its row at the end, even if the session was deleted meanwhile."""
+    if is_deleted(session_id):
         delete_session_rows(traces_db, session_id)

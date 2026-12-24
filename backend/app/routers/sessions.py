@@ -25,7 +25,7 @@ from app.utils.session_status import (
     create_session_status,
     update_session_status,
     get_session_status,
-    delete_session_status,
+    mark_session_deleted,
     delete_token_matches,
     delete_session_rows,
     purge_if_deleted,
@@ -379,11 +379,11 @@ async def _generate_section(session_id: str, section: str, tutoring_type: str, t
     async with _lock(session_id, "save"):
         latest = await asyncio.to_thread(wf.get_session, session_id=session_id)
         if latest is None:
-            purge_if_deleted(traces_db, session_id, existed=True)
+            purge_if_deleted(traces_db, session_id)
             raise HTTPException(status_code=404, detail="This session was deleted.")
         latest.session_data["session_state"][section] = new_items
         await wf.asave_session(session=latest)
-    purge_if_deleted(traces_db, session_id, existed=True)
+    purge_if_deleted(traces_db, session_id)
     logger.info(
         "Generation complete — session_id=%s section=%s count=%d",
         session_id, section, len(new_items),
@@ -417,5 +417,5 @@ async def delete_session(
         # The running workflow would write its row back after we deleted it.
         raise HTTPException(status_code=409, detail="Session is still processing.")
     # Status first: a reply still streaming checks it when it ends, and cleans up after itself.
-    delete_session_status(session_id)
+    mark_session_deleted(session_id)
     await asyncio.to_thread(delete_session_rows, traces_db, session_id)
