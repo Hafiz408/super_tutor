@@ -1,0 +1,175 @@
+import { test, expect, Page } from '@playwright/test';
+
+/**
+ * UI regressions with a mocked API — no backend or AI key needed.
+ *
+ *   NEXT_PUBLIC_API_URL=http://localhost:8101 npm run build && npx next start -p 3101
+ *   PLAYWRIGHT_BASE_URL=http://localhost:3101 npx playwright test tests/ui.spec.ts
+ */
+
+const SESSION = {
+  status: 'complete',
+  session_id: 'abc',
+  source_title: 'Photosynthesis Basics',
+  tutoring_type: 'micro_learning',
+  session_type: 'paste',
+  sources: [],
+  notes: '## Overview\n\n- **Chloroplasts** capture light\n- The Calvin cycle fixes carbon',
+  flashcards: [{ front: 'Where is **light** captured?', back: 'In the **chloroplasts**' }],
+  quiz: [
+    { question: 'What fixes carbon?', options: ['Calvin cycle', 'Osmosis', 'Glycolysis', 'Diffusion'], answer_index: 0, explanation: 'It runs in the stroma.' },
+  ],
+  chat_intro: 'Ask me anything.',
+  was_truncated: false,
+};
+
+const mockSession = (page: Page) =>
+  page.route('**/sessions/abc', (r) => r.fulfill({ json: SESSION }));
+
+test('pasted text is submitted and opens the session', async ({ page }) => {
+  await mockSession(page);
+  let body: Record<string, unknown> = {};
+  await page.route('**/sessions', (r) => {
+    body = r.request().postDataJSON();
+    return r.fulfill({ json: { session_id: 'abc', delete_token: 'tok' } });
+  });
+  const text = 'Photosynthesis converts light energy into chemical energy in plants.';
+
+  await page.goto('/create');
+  await expect(page.getByText(/to continue: choose how you want to learn/i)).toBeVisible();
+  await page.getByText('Micro Learning').click();
+  await page.getByRole('button', { name: 'Paste text' }).click();
+  await page.getByLabel('Paste your text').fill(text);
+  await page.getByRole('button', { name: /generate my study session/i }).click();
+
+  await expect(page).toHaveURL(/\/study\/abc/);
+  await expect(page).toHaveTitle(/Photosynthesis Basics/);
+  expect(body.paste_text).toBe(text);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('delete_token:abc')!))).toBe('tok');
+});
+
+test('a failed topic submission keeps the input and shows the cause', async ({ page }) => {
+  await page.route('**/sessions', (r) => r.fulfill({ status: 429, json: { detail: 'Server is at capacity.' } }));
+
+  await page.goto('/create');
+  await page.getByText('Advanced').click();
+  await page.getByRole('button', { name: 'Topic' }).click();
+  const topic = page.getByLabel(/what do you want to learn about/i);
+  await topic.fill('How volcanoes form over time');
+  const submit = page.getByRole('button', { name: /generate my study session/i });
+  await submit.click();
+
+  await expect(page.getByText('Server is at capacity.')).toBeVisible();
+  await expect(topic).toHaveValue('How volcanoes form over time');
+
+  await page.route('**/sessions', (r) => r.abort());
+  await submit.click();
+  await expect(page.getByText("We couldn't reach the server")).toBeVisible();
+  await expect(topic).toHaveValue('How volcanoes form over time');
+});
+
+test('"Try again" after a failed session restores the form', async ({ page }) => {
+  await page.route('**/sessions', (r) => r.fulfill({ json: { session_id: 'bad' } }));
+  await page.route('**/sessions/bad', (r) =>
+    r.fulfill({ json: { status: 'failed', error_kind: 'paywall', error_message: '' } }));
+
+  await page.goto('/create');
+  await page.getByText('Advanced').click();
+  await page.getByLabel(/web page link/i).fill('example.com/story');
+  await page.getByRole('button', { name: /generate my study session/i }).click();
+  await page.getByRole('button', { name: 'Try again' }).click();
+
+  await expect(page.getByLabel(/web page link/i)).toHaveValue('example.com/story');
+  await expect(page.getByRole('radio', { name: /advanced/i })).toBeChecked();
+  await expect(page.getByText(/paywalled/i)).toBeVisible();
+});
+
+test('flashcards flip from the keyboard and hide the inactive face', async ({ page }) => {
+  await mockSession(page);
+  await page.goto('/study/abc');
+  await page.getByRole('button', { name: 'Flashcards' }).first().click();
+
+  const card = page.getByRole('button', { name: /where is light captured/i });
+  await expect(card).toHaveAttribute('aria-expanded', 'false');
+  await expect(card).not.toHaveAccessibleName(/chloroplasts/i);
+  await card.focus();
+  await page.keyboard.press('Enter');
+  await expect(card).toHaveAttribute('aria-expanded', 'true');
+  await expect(card).toHaveAccessibleName(/chloroplasts/i);
+  await expect(page.getByText('**')).toHaveCount(0);
+});
+
+test('quiz shows the explanation after answering', async ({ page }) => {
+  await mockSession(page);
+  await page.goto('/study/abc');
+  await page.getByRole('button', { name: 'Quiz' }).first().click();
+  await page.getByRole('button', { name: 'Osmosis' }).click();
+  await expect(page.getByText('Not quite.')).toBeVisible();
+  await expect(page.getByText('It runs in the stroma.')).toBeVisible();
+});
+
+test.describe('removing a session', () => {
+  /** Opens a session, then the home page; records the token of every DELETE and answers with `status`. */
+  async function setup(page: Page, token: string | null, status = 204) {
+    const deletes: (string | undefined)[] = [];
+    await page.route('**/sessions/abc', (r) => {
+      if (r.request().method() !== 'DELETE') return r.fulfill({ json: SESSION });
+      deletes.push(r.request().headers()['x-delete-token']);
+      return r.fulfill({ status });
+    });
+    await page.goto('/study/abc');
+    await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+    if (token) await page.evaluate((t) => localStorage.setItem('delete_token:abc', JSON.stringify(t)), token);
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Remove Photosynthesis Basics' }).click();
+    expect(deletes).toEqual([]); // the first press only asks
+    return deletes;
+  }
+  const localKeys = (page: Page) =>
+    page.evaluate(() => Object.keys(localStorage).filter((k) => k.endsWith(':abc')));
+
+  test('with a token deletes it from the server and this device', async ({ page }) => {
+    const deletes = await setup(page, 'tok');
+    await page.getByRole('button', { name: /^delete\?/i }).click();
+    await expect(page.getByText('Recent sessions')).toHaveCount(0);
+    expect(deletes).toEqual(['tok']);
+    expect(await localKeys(page)).toEqual([]);
+  });
+
+  test('without a token only removes it from this device', async ({ page }) => {
+    const deletes = await setup(page, null);
+    await page.getByRole('button', { name: /^remove from this device\?/i }).click();
+    await expect(page.getByText('Recent sessions')).toHaveCount(0);
+    expect(deletes).toEqual([]);
+    expect(await localKeys(page)).toEqual([]);
+  });
+
+  test('keeps the entry and says why while it is still generating', async ({ page }) => {
+    await setup(page, 'tok', 409);
+    await page.getByRole('button', { name: /^delete\?/i }).click();
+    await expect(page.getByText(/still being created/i)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Remove Photosynthesis Basics' })).toBeVisible();
+    expect(await localKeys(page)).toContain('delete_token:abc');
+  });
+});
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 375, height: 667 } });
+
+  test('tutor input and Send are not covered by anything', async ({ page }) => {
+    await mockSession(page);
+    await page.goto('/study/abc');
+    await page.getByRole('button', { name: 'Tutor' }).last().click();
+    const input = page.getByLabel('Message your tutor');
+    await input.fill('quiz me');
+
+    for (const el of [input, page.getByRole('button', { name: 'Send', exact: true })]) {
+      const onTop = await el.evaluate((node) => {
+        const r = node.getBoundingClientRect();
+        // Bottom edge, where the tab bar would overlap
+        return document.elementFromPoint(r.left + r.width / 2, r.bottom - 3) === node;
+      });
+      expect(onTop).toBe(true);
+    }
+  });
+});
