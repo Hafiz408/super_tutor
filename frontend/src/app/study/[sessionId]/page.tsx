@@ -1,23 +1,29 @@
 "use client";
-import { useEffect, useState, useRef } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import "katex/dist/katex.min.css";
 import { SessionResult, TutoringType } from "@/types/session";
 import { useRecentSessions } from "@/app/hooks/useRecentSessions";
 import { ApiError, describeFailure, messageOf } from "@/app/errors";
-import { readJson, writeJson } from "@/app/storage";
+import { conversationId, newConversationId, readJson, writeJson } from "@/app/storage";
 
 const MODE_LABELS: Record<TutoringType, string> = {
   micro_learning: "Micro Learning",
-  teaching_a_kid: "Teaching a Kid",
+  teaching_a_kid: "Plain & Simple",
   advanced: "Advanced",
 };
 
 type ChatMessage = { role: "user" | "assistant"; content: string };
 
 /** Inline-only markdown (bold, italics, code) — safe inside buttons and headings. */
+// "$5 and $10" is money, not maths: escape a dollar sign that starts a plain amount.
+const escapeMoney = (text: string) => text.replace(/(?<![\\$])\$(?=\d[\d,.]*(?:[\s;:!?)]|$|[kKmMbB]\b))/gm, "\\$");
+
 /**
  * AI output. Images are dropped: text hidden in a study source could make the model emit an
  * image URL that carries session content to someone else's server as soon as it renders.
@@ -25,7 +31,8 @@ type ChatMessage = { role: "user" | "assistant"; content: string };
 function Markdown({ children }: { children: string }) {
   return (
     <ReactMarkdown
-      remarkPlugins={[remarkGfm]}
+      remarkPlugins={[remarkGfm, remarkMath]}
+      rehypePlugins={[rehypeKatex]}
       disallowedElements={["img"]}
       components={{
         a: ({ href, children }) => (
@@ -36,7 +43,7 @@ function Markdown({ children }: { children: string }) {
         ),
       }}
     >
-      {children}
+      {escapeMoney(children)}
     </ReactMarkdown>
   );
 }
@@ -45,14 +52,27 @@ function InlineMd({ children }: { children: string }) {
   return (
     <span className="whitespace-pre-line">
       <ReactMarkdown
-        allowedElements={["p", "strong", "em", "code", "del"]}
+        remarkPlugins={[remarkMath]}
+        rehypePlugins={[rehypeKatex]}
+        disallowedElements={["img", "a"]} // cards and options are buttons: no links inside
         unwrapDisallowed
         components={{ p: "span" }}
       >
-        {children}
+        {escapeMoney(children)}
       </ReactMarkdown>
     </span>
   );
+}
+
+interface QuizProgress {
+  answers: (number | null)[];
+  currentQ: number;
+  phase: "answering" | "reviewing";
+}
+
+function showLatestQuestion(log: HTMLDivElement | null) {
+  const questions = log?.querySelectorAll<HTMLElement>('[data-role="user"]');
+  if (log && questions?.length) log.scrollTop = questions[questions.length - 1].offsetTop - 12;
 }
 
 type Tab = "notes" | "flashcards" | "quiz" | "tutor";
@@ -117,17 +137,11 @@ export default function StudyPage() {
 
   const [chatOpen, setChatOpen] = useState(false);
   const [chatHistory, setChatHistory] = useState<ChatMessage[]>(() => readJson(`chat:${sessionId}`, []));
-  const [chatResetId, setChatResetId] = useState<string>(() => {
-    try {
-      return localStorage.getItem(`chat_reset_id:${sessionId}`) ?? "v0";
-    } catch {
-      return "v0";
-    }
-  });
+  const [chatResetId, setChatResetId] = useState<string>(() => conversationId(`chat_reset_id:${sessionId}`));
   const [chatInput, setChatInput] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
 
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const chatLogRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const bubbleRef = useRef<HTMLButtonElement>(null);
   const questionRef = useRef<HTMLParagraphElement>(null);
@@ -138,11 +152,9 @@ export default function StudyPage() {
 
   const [isTutorStreaming, setIsTutorStreaming] = useState(false);
   const [tutorInput, setTutorInput] = useState("");
-  const [tutorResetId, setTutorResetId] = useState<string>(() => {
-    try { return localStorage.getItem(`tutor_reset_id:${sessionId}`) ?? "v0"; } catch { return "v0"; }
-  });
+  const [tutorResetId, setTutorResetId] = useState<string>(() => conversationId(`tutor_reset_id:${sessionId}`));
   const tutorReaderRef = useRef<ReadableStreamDefaultReader<Uint8Array> | null>(null);
-  const tutorMessagesEndRef = useRef<HTMLDivElement | null>(null);
+  const tutorLogRef = useRef<HTMLDivElement>(null);
   const tutorTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Cancel any in-flight streams on unmount to release network connections.
@@ -155,8 +167,22 @@ export default function StudyPage() {
 
   function selectTab(tab: Tab) {
     setActiveTab(tab);
+    window.scrollTo(0, 0);
     if (tab === "tutor") setChatOpen(false); // the tutor tab is its own chat
   }
+
+  /** Resume where the student left off, or start fresh. */
+  const openQuiz = useCallback((length: number) => {
+    const saved = readJson<QuizProgress | null>(`quiz_progress:${sessionId}`, null);
+    const usable = saved?.answers?.length === length && saved.currentQ < length ? saved : null;
+    setAnswers(usable?.answers ?? new Array(length).fill(null));
+    setCurrentQ(usable?.currentQ ?? 0);
+    setQuizPhase(usable?.phase ?? "answering");
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (answers.length) writeJson(`quiz_progress:${sessionId}`, { answers, currentQ, phase: quizPhase });
+  }, [answers, currentQ, quizPhase, sessionId]);
 
   function closeChat() {
     setChatOpen(false);
@@ -191,15 +217,10 @@ export default function StudyPage() {
     }
   }, [chatResetId, sessionId]);
 
-  // Auto-scroll chat to bottom when chatHistory changes
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [chatHistory]);
-
-  // Auto-scroll tutor chat to bottom when tutorHistory changes
-  useEffect(() => {
-    tutorMessagesEndRef.current?.scrollIntoView({ block: "nearest" });
-  }, [tutorHistory, activeTab]);
+  // Keep the student's latest question at the top so a long answer is read from its start.
+  // Scrolls only the message list: scrollIntoView also moves the page, which opened notes at the end.
+  useEffect(() => showLatestQuestion(chatLogRef.current), [chatHistory]);
+  useEffect(() => showLatestQuestion(tutorLogRef.current), [tutorHistory, activeTab]);
 
   // Auto-focus textarea when chat panel opens
   useEffect(() => {
@@ -210,13 +231,25 @@ export default function StudyPage() {
     }
   }, [chatOpen]);
 
+  // Persist a partial update back to localStorage and state
+  const updateSession = useCallback((patch: Partial<SessionResult>) => {
+    setSession((prev) => {
+      if (!prev) return prev;
+      return { ...prev, ...patch };
+    });
+    // Persist outside state setter — side effects must not live inside React updaters.
+    // Use the current persisted value from localStorage to merge, since setSession is async.
+    const current = readJson<SessionResult | null>(`session:${sessionId}`, null);
+    if (current) writeJson(`session:${sessionId}`, { ...current, ...patch });
+  }, [sessionId]);
+
   // Load session from localStorage, falling back to the backend when not cached.
   useEffect(() => {
     async function loadSession() {
       const data = readJson<SessionResult | null>(`session:${sessionId}`, null);
       if (data?.notes && Array.isArray(data.quiz) && Array.isArray(data.flashcards)) {
         setSession(data);
-        setAnswers(new Array(data.quiz.length).fill(null));
+        openQuiz(data.quiz.length);
         saveSession({
           session_id: data.session_id,
           source_title: data.source_title,
@@ -224,6 +257,20 @@ export default function StudyPage() {
           session_type: data.session_type ?? "url",
         });
         setLoading(false);
+        // Pick up anything made since this copy was cached, e.g. a quiz that finished after a reload.
+        try {
+          const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/sessions/${sessionId}`);
+          const fresh = res.ok ? await res.json() : null;
+          if (fresh?.status === "complete") {
+            if (!data.flashcards.length && fresh.flashcards.length) updateSession({ flashcards: fresh.flashcards });
+            if (!data.quiz.length && fresh.quiz.length) {
+              updateSession({ quiz: fresh.quiz });
+              openQuiz(fresh.quiz.length);
+            }
+          }
+        } catch {
+          // Offline: the cached copy still works
+        }
         return;
       }
       // Not in localStorage — check the backend poll endpoint.
@@ -257,7 +304,7 @@ export default function StudyPage() {
           const data: SessionResult = payload;
           writeJson(`session:${sessionId}`, data);
           setSession(data);
-          setAnswers(new Array(data.quiz.length).fill(null));
+          openQuiz(data.quiz.length);
           saveSession({
             session_id: data.session_id,
             source_title: data.source_title,
@@ -273,24 +320,12 @@ export default function StudyPage() {
       setLoading(false);
     }
     loadSession();
-  }, [sessionId, router, saveSession]);
+  }, [sessionId, router, saveSession, openQuiz, updateSession]);
 
   // CLEAN-02 audit: localStorage session data (session:${sessionId}) retains the `notes` field.
   // This is intentional — notes are rendered client-side in the Notes tab without a backend round-trip.
   // Notes travel backend-to-backend for regenerate/chat (sourced from SQLite); the client keeps its
   // own copy solely for display. No notes field is sent in any API request payload (see API-03).
-
-  // Persist a partial update back to localStorage and state
-  function updateSession(patch: Partial<SessionResult>) {
-    setSession((prev) => {
-      if (!prev) return prev;
-      return { ...prev, ...patch };
-    });
-    // Persist outside state setter — side effects must not live inside React updaters.
-    // Use the current persisted value from localStorage to merge, since setSession is async.
-    const current = readJson<SessionResult | null>(`session:${sessionId}`, null);
-    if (current) writeJson(`session:${sessionId}`, { ...current, ...patch });
-  }
 
   async function generateFlashcards() {
     if (!session || generatingFlashcards) return;
@@ -331,9 +366,7 @@ export default function StudyPage() {
       if (!res.ok) throw new ApiError((await describeFailure(res)).body);
       const data = await res.json();
       updateSession({ quiz: data.quiz });
-      setAnswers(new Array(data.quiz.length).fill(null));
-      setQuizPhase("answering");
-      setCurrentQ(0);
+      openQuiz(data.quiz.length);
     } catch (err) {
       setQuizError(messageOf(err));
     } finally {
@@ -358,7 +391,7 @@ export default function StudyPage() {
   }
 
   function resetChat() {
-    const newResetId = `v${Date.now()}`;
+    const newResetId = newConversationId();
     setChatResetId(newResetId);
     setChatHistory([]);
     try {
@@ -373,7 +406,7 @@ export default function StudyPage() {
     tutorReaderRef.current?.cancel();
     tutorReaderRef.current = null;
     setIsTutorStreaming(false);
-    const newResetId = `v${Date.now()}`;
+    const newResetId = newConversationId();
     setTutorResetId(newResetId);
     setTutorHistory([]);
     try {
@@ -618,7 +651,7 @@ export default function StudyPage() {
   const correctCount = answers.filter((a, i) => a === session!.quiz[i]?.answer_index).length;
 
   return (
-    <div className={`flex ${activeTab === "tutor" ? "h-[calc(100dvh-56px)]" : "min-h-[calc(100dvh-56px)]"}`}>
+    <div className={`flex ${activeTab === "tutor" ? "h-[max(calc(100dvh-56px),32rem)]" : "min-h-[calc(100dvh-56px)]"}`}>
       <title>{`${session.source_title} · Super Tutor`}</title>
       {evictionToast && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 bg-zinc-900 text-white text-xs px-4 py-2.5 rounded-lg shadow-lg toast-slide-up">
@@ -627,7 +660,7 @@ export default function StudyPage() {
       )}
 
       {/* Desktop sidebar — hidden on mobile */}
-      <aside className="hidden lg:flex w-52 shrink-0 flex-col border-r border-zinc-100 px-3 py-5">
+      <aside className="hidden lg:flex w-52 shrink-0 flex-col border-r border-zinc-100 px-3 py-5 sticky top-14 self-start h-[calc(100dvh-56px)] overflow-y-auto">
         <div className="mb-5 px-2">
           <p className="font-semibold text-zinc-900 text-sm leading-snug mb-2">
             {session.source_title}
@@ -681,35 +714,25 @@ export default function StudyPage() {
         {/* Main content */}
         <main className={`flex-1 transition-[margin] duration-300 ${activeTab === "tutor" ? "flex flex-col min-h-0 overflow-hidden" : "px-6 py-8 pb-24 lg:pb-8"} ${chatOpen ? "lg:mr-[360px]" : ""}`}>
 
+          {session.was_truncated && activeTab === "notes" && (
+            <p role="note" className="mb-6 max-w-[72ch] p-4 rounded-xl border border-amber-200 bg-amber-50 text-sm text-amber-900">
+              <strong>Only the first part was used.</strong> This material is longer than we can read in one go.
+              To cover the rest, start another session with just that part.
+            </p>
+          )}
+
           {/* AI-researched disclaimer — topic sessions only */}
-          {session.session_type === "topic" && activeTab !== "tutor" && (
-            <div className="mb-6 flex flex-col gap-2 p-4 rounded-xl border border-amber-200 bg-amber-50">
-              <p className="text-xs font-medium text-amber-800">
-                AI-researched content — verify with primary sources
-              </p>
-              <p className="text-xs text-amber-700">
-                This session was generated from AI web research. The content may contain inaccuracies. Always check primary sources before relying on this material.
-              </p>
-              {session.sources && session.sources.length > 0 && (
-                <div className="flex flex-col gap-1">
-                  <p className="text-xs font-medium text-amber-800">Sources used:</p>
-                  <ul className="flex flex-col gap-0.5">
-                    {session.sources.filter((src) => /^https?:\/\//i.test(src)).map((src, i) => (
-                      <li key={i}>
-                        <a
-                          href={src}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-xs text-amber-700 underline hover:text-amber-900 break-all"
-                        >
-                          {src}
-                        </a>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
+          {session.session_type === "topic" && activeTab === "notes" && (
+            <details className="mb-6 max-w-[72ch] px-4 py-3 rounded-xl border border-amber-200 bg-amber-50 text-sm text-amber-900">
+              <summary className="cursor-pointer">AI wrote this from web pages and it can be wrong. See where it came from.</summary>
+              <ul className="mt-2 flex flex-col gap-1">
+                {(session.sources ?? []).filter((src) => /^https?:\/\//i.test(src)).map((src) => (
+                  <li key={src}>
+                    <a href={src} target="_blank" rel="noopener noreferrer" className="underline break-all">{src}</a>
+                  </li>
+                ))}
+              </ul>
+            </details>
           )}
 
           {/* Notes */}
@@ -739,7 +762,7 @@ export default function StudyPage() {
                           <span className="font-medium text-zinc-900 text-sm leading-relaxed">
                             <InlineMd>{card.front}</InlineMd>
                           </span>
-                          <span className="text-xs text-zinc-500 mt-auto pt-2">Show answer</span>
+                          <span className="text-sm font-medium text-blue-700 mt-auto pt-2">Show answer</span>
                         </span>
                         <span className="flashcard-back" aria-hidden={!flippedCards.has(i)}>
                           <span className="font-medium text-zinc-900 text-sm leading-relaxed">
@@ -761,7 +784,7 @@ export default function StudyPage() {
               ) : flashcardError ? (
                 <div className="p-4 rounded-xl border border-red-200 bg-red-50 flex flex-col gap-3">
                   <p className="text-sm font-medium text-red-700">Generation failed</p>
-                  <p className="text-xs text-red-700">{flashcardError}</p>
+                  <p role="alert" className="text-xs text-red-700">{flashcardError}</p>
                   <button
                     onClick={generateFlashcards}
                     className="self-start text-xs font-medium text-white bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 rounded-lg transition-colors"
@@ -927,7 +950,7 @@ export default function StudyPage() {
               ) : quizError ? (
                 <div className="p-4 rounded-xl border border-red-200 bg-red-50 flex flex-col gap-3">
                   <p className="text-sm font-medium text-red-700">Generation failed</p>
-                  <p className="text-xs text-red-700">{quizError}</p>
+                  <p role="alert" className="text-xs text-red-700">{quizError}</p>
                   <button
                     onClick={generateQuiz}
                     className="self-start text-xs font-medium text-white bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 rounded-lg transition-colors"
@@ -970,7 +993,7 @@ export default function StudyPage() {
                 </button>
               </div>
               {/* Message list */}
-              <div className="flex-1 overflow-y-auto px-4 py-4 flex flex-col gap-3">
+              <div ref={tutorLogRef} role="log" aria-label="Conversation" className="relative flex-1 overflow-y-auto px-4 py-4 flex flex-col gap-3">
                 {/* Persona-adapted intro — always shown as first tutor bubble, survives reset */}
                 {session?.chat_intro && (
                   <div className="flex justify-start">
@@ -985,6 +1008,7 @@ export default function StudyPage() {
                   return (
                     <div
                       key={i}
+                      data-role={msg.role}
                       className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
                     >
                       {msg.role === "user" ? (
@@ -1021,7 +1045,6 @@ export default function StudyPage() {
                     </div>
                   </div>
                 )}
-                <div ref={tutorMessagesEndRef} />
               </div>
 
               {/* Input area */}
@@ -1048,7 +1071,7 @@ export default function StudyPage() {
                         e.target.style.height = `${e.target.scrollHeight}px`;
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.shiftKey) {
+                        if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                           e.preventDefault();
                           if (tutorInput.trim() && !isTutorStreaming) {
                             const msg = tutorInput;
@@ -1058,7 +1081,7 @@ export default function StudyPage() {
                           }
                         }
                       }}
-                      disabled={isTutorStreaming || !session}
+                      readOnly={isTutorStreaming}
                       aria-label="Message your tutor"
                       placeholder="Ask your tutor anything..."
                       className="flex-1 resize-none rounded-xl border border-zinc-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50 max-h-32 overflow-y-auto"
@@ -1111,12 +1134,12 @@ export default function StudyPage() {
 
       {session && session.notes && (
         <>
-          {/* Floating chat bubble — hidden while panel is open */}
+          {/* Floating chat bubble — desktop only: on small screens it covers the text, and the Tutor tab is one tap away */}
           {!chatOpen && activeTab !== "tutor" && <button
             ref={bubbleRef}
             onClick={() => setChatOpen(true)}
             aria-label="Open chat"
-            className="fixed bottom-20 right-4 lg:bottom-6 lg:right-6 z-[60] w-12 h-12 rounded-full bg-blue-600 hover:bg-blue-700 text-white shadow-lg flex items-center justify-center transition-colors"
+            className="hidden lg:flex fixed bottom-6 right-6 z-[60] w-12 h-12 rounded-full bg-blue-600 hover:bg-blue-700 text-white shadow-lg items-center justify-center transition-colors"
           >
             <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M8 10h.01M12 10h.01M16 10h.01M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10z" />
@@ -1162,7 +1185,7 @@ export default function StudyPage() {
             </div>
 
             {/* Message list */}
-            <div className="flex-1 overflow-y-auto px-4 py-4 flex flex-col gap-3">
+            <div ref={chatLogRef} role="log" aria-label="Conversation" className="relative flex-1 overflow-y-auto px-4 py-4 flex flex-col gap-3">
               {/* Persona-adapted intro — always shown as first assistant bubble */}
               {session.chat_intro && (
                 <div className="flex justify-start">
@@ -1180,7 +1203,8 @@ export default function StudyPage() {
               {chatHistory.map((msg, i) => msg.content === "" ? null : (
                 <div
                   key={i}
-                  className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
+                  data-role={msg.role}
+                      className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
                 >
                   <div
                     className={`max-w-[80%] rounded-2xl px-3 py-2 text-sm leading-relaxed ${
@@ -1209,7 +1233,6 @@ export default function StudyPage() {
                   </div>
                 </div>
               )}
-              <div ref={messagesEndRef} />
             </div>
 
             {/* Input area */}
@@ -1235,12 +1258,12 @@ export default function StudyPage() {
                     el.style.height = `${el.scrollHeight}px`;
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault();
                       sendMessage();
                     }
                   }}
-                  disabled={isStreaming}
+                  readOnly={isStreaming}
                   aria-label="Ask a question about this session"
                   placeholder="Ask a question..."
                   rows={1}

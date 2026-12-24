@@ -16,7 +16,7 @@ const INPUT_MODES: { id: SessionType; label: string }[] = [
 
 const TUTORING_MODES: { id: TutoringType; label: string; description: string }[] = [
   { id: "micro_learning", label: "Micro Learning", description: "Short, punchy bullets. Just the essentials, fast." },
-  { id: "teaching_a_kid", label: "Teaching a Kid", description: "Plain language and everyday analogies. No jargon." },
+  { id: "teaching_a_kid", label: "Plain & Simple", description: "Everyday words and comparisons. Good for kids, beginners and non-experts." },
   { id: "advanced", label: "Advanced", description: "Full technical depth for graduate-level understanding." },
 ];
 
@@ -24,7 +24,7 @@ const inputClass =
   "w-full px-3 py-2.5 border border-zinc-300 rounded-lg bg-white text-zinc-900 text-sm placeholder:text-zinc-500 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-colors font-[inherit]";
 
 const MAX_FILE_BYTES = 20 * 1024 * 1024; // 20 MB
-const MIN_TOPIC_CHARS = 10;
+const MIN_TOPIC_CHARS = 3; // matches the backend minimum
 const MIN_PASTE_CHARS = 50; // matches the backend minimum
 const MAX_PASTE_CHARS = 200_000; // matches the backend limit
 
@@ -44,12 +44,14 @@ let draftFile: File | null = null;
 
 function CreateForm() {
   const router = useRouter();
-  const errorKind = useSearchParams().get("error");
+  const params = useSearchParams();
+  const errorKind = params.get("error");
+  const styleParam = TUTORING_MODES.find((m) => m.id === params.get("style"))?.id ?? null; // from the home page cards
 
   // Only restore after a failure — a fresh visit starts with an empty form.
   const [draft] = useState<Partial<Draft>>(() => (errorKind ? readDraft<Draft>() : {}));
 
-  const [selectedMode, setSelectedMode] = useState<TutoringType | null>(draft.tutoringType ?? null);
+  const [selectedMode, setSelectedMode] = useState<TutoringType | null>(draft.tutoringType ?? styleParam);
   const [inputMode, setInputMode] = useState<SessionType>(draft.inputMode ?? "url");
   const [url, setUrl] = useState(draft.url ?? "");
   const [topic, setTopic] = useState(draft.topic ?? "");
@@ -311,6 +313,16 @@ function CreateForm() {
             <p className="text-sm text-red-700">{error.body}</p>
           </div>
         )}
+
+        <details className="text-sm text-zinc-700">
+          <summary className="cursor-pointer font-medium">What happens to what you type or upload?</summary>
+          <ul className="mt-2 pl-5 list-disc flex flex-col gap-1">
+            <li>We send it to an AI company, which writes your notes, cards and answers.</li>
+            <li>We keep your material, notes and chats so you can come back to them. Anyone you give the page link to can see the notes, but not your chats.</li>
+            <li>To erase everything, choose Delete next to it on the home page. Use the same device you made it on.</li>
+            <li>Please leave out names, passwords and private medical or money details.</li>
+          </ul>
+        </details>
 
         {/* Focus prompt */}
         <div className="flex flex-col gap-2">

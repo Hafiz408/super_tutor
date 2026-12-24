@@ -121,7 +121,7 @@ test.describe('removing a session', () => {
     await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
     if (token) await page.evaluate((t) => localStorage.setItem('delete_token:abc', JSON.stringify(t)), token);
     await page.goto('/');
-    await page.getByRole('button', { name: 'Remove Photosynthesis Basics' }).click();
+    await page.getByRole('button', { name: 'Delete Photosynthesis Basics' }).click();
     expect(deletes).toEqual([]); // the first press only asks
     return deletes;
   }
@@ -130,25 +130,25 @@ test.describe('removing a session', () => {
 
   test('with a token deletes it from the server and this device', async ({ page }) => {
     const deletes = await setup(page, 'tok');
-    await page.getByRole('button', { name: /^delete\?/i }).click();
-    await expect(page.getByText('Recent sessions')).toHaveCount(0);
+    await page.getByRole('button', { name: /^yes, delete/i }).click();
+    await expect(page.getByText('Your sessions')).toHaveCount(0);
     expect(deletes).toEqual(['tok']);
     expect(await localKeys(page)).toEqual([]);
   });
 
   test('without a token only removes it from this device', async ({ page }) => {
     const deletes = await setup(page, null);
-    await page.getByRole('button', { name: /^remove from this device\?/i }).click();
-    await expect(page.getByText('Recent sessions')).toHaveCount(0);
+    await page.getByRole('button', { name: /^remove from this device/i }).click();
+    await expect(page.getByText('Your sessions')).toHaveCount(0);
     expect(deletes).toEqual([]);
     expect(await localKeys(page)).toEqual([]);
   });
 
   test('keeps the entry and says why while it is still generating', async ({ page }) => {
     await setup(page, 'tok', 409);
-    await page.getByRole('button', { name: /^delete\?/i }).click();
+    await page.getByRole('button', { name: /^yes, delete/i }).click();
     await expect(page.getByText(/still being created/i)).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Remove Photosynthesis Basics' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Delete Photosynthesis Basics' })).toBeVisible();
     expect(await localKeys(page)).toContain('delete_token:abc');
   });
 });
@@ -187,4 +187,42 @@ test("AI output never loads remote images", async ({ page }) => {
   await expect(page.getByText(/Before/)).toBeVisible();
   await expect(page.locator("article img")).toHaveCount(0);
   expect(leaked).toEqual([]);
+});
+
+const LONG = {
+  status: "complete", session_id: "long1", source_title: "Long", tutoring_type: "advanced", session_type: "paste",
+  notes: "# First heading\n\nScaled by $\\sqrt{d_k}$. It costs $5 and $10 today.\n\n" + "Paragraph of text.\n\n".repeat(150),
+  flashcards: [], chat_intro: "Hi", was_truncated: true,
+  quiz: [1, 2, 3].map((n) => ({ question: `Question ${n}?`, options: ["a", "b", "c", "d"], answer_index: 0, explanation: "" })),
+};
+
+test("notes open at the top, with equations rendered and money left alone", async ({ page }) => {
+  await page.route("**/sessions/long1", (r) => r.fulfill({ json: LONG }));
+  await page.goto("/study/long1");
+  await expect(page.getByRole("heading", { name: "First heading" })).toBeInViewport();
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  await expect(page.locator("article .katex")).toHaveCount(1);
+  await expect(page.getByText("It costs $5 and $10 today.")).toBeVisible();
+  await expect(page.getByText("Only the first part was used.")).toBeVisible();
+});
+
+test("quiz progress survives switching tabs and leaving", async ({ page }) => {
+  await page.route("**/sessions/long1", (r) => r.fulfill({ json: LONG }));
+  await page.goto("/study/long1");
+  const quizTab = page.getByRole("navigation", { name: "Study sections" }).getByRole("button", { name: "Quiz" });
+  await quizTab.click();
+  await page.getByRole("button", { name: "a", exact: true }).click();
+  await page.getByRole("button", { name: /next question/i }).click();
+  await expect(page.getByText("Question 2 of 3")).toBeVisible();
+  await page.goto("/");
+  await page.getByRole("link", { name: /long/i }).click();
+  await quizTab.click();
+  await expect(page.getByText("Question 2 of 3")).toBeVisible();
+});
+
+test("a learning style card on the home page opens the form with it chosen", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("link", { name: /plain & simple/i }).click();
+  await expect(page.getByRole("radio", { name: /plain & simple/i })).toBeChecked();
 });

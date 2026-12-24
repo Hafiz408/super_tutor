@@ -16,7 +16,25 @@ export function writeJson(key: string, value: unknown): void {
   }
 }
 
-const SESSION_KEYS = ["session", "chat", "chat_reset_id", "tutor_history", "tutor_intro_seen", "tutor_reset_id"];
+/** Unguessable, so people who open the same session link don't end up in one conversation. */
+export function newConversationId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** This browser's conversation id for `key`, created on first use. */
+export function conversationId(key: string): string {
+  try {
+    const stored = localStorage.getItem(key);
+    if (stored && stored.length >= 16) return stored;
+    const id = newConversationId();
+    localStorage.setItem(key, id);
+    return id;
+  } catch {
+    return newConversationId();
+  }
+}
+
+const SESSION_KEYS = ["session", "chat", "chat_reset_id", "tutor_history", "tutor_intro_seen", "tutor_reset_id", "quiz_progress"];
 
 const deleteTokenKey = (sessionId: string) => `delete_token:${sessionId}`;
 
