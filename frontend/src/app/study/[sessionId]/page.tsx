@@ -21,11 +21,19 @@ const MODE_LABELS: Record<TutoringType, string> = {
 type ChatMessage = { role: "user" | "assistant"; content: string };
 
 /** Inline-only markdown (bold, italics, code) — safe inside buttons and headings. */
-// "$5 and $10" is money, not maths: escape a dollar sign that starts a plain amount.
 // Markdown joins single line breaks, which runs a tutor question's A) B) C) D) into one paragraph.
 const splitOptions = (text: string) => text.replace(/\n(?=\**[A-D][).])/g, "  \n");
 
-const escapeMoney = (text: string) => text.replace(/(?<![\\$])\$(?=\d[\d,.]*(?:[\s;:!?)]|$|[kKmMbB]\b))/gm, "\\$");
+// Tell "$5 and $10" from maths by Pandoc's rule: a formula has no space just inside its dollar signs,
+// and no digit right after the closing one. Other dollar signs are escaped; code is left alone.
+const escapeMoney = (text: string) =>
+  text.replace(
+    /`[^`]*`|\\\$|\$\$[\s\S]*?\$\$|\$(?!\s)[^$\n]*?[^\s$]\$(?!\d)|\$/g,
+    (match) => (match === "$" ? "\\$" : match),
+  );
+
+// Inside a card or option, "1) ..." is text, not the start of a list.
+const keepNumbers = (text: string) => text.replace(/^(\s*\d+)([.)])(?=\s)/gm, "$1\\$2");
 
 /**
  * AI output. Images are dropped: text hidden in a study source could make the model emit an
@@ -61,7 +69,7 @@ function InlineMd({ children }: { children: string }) {
         unwrapDisallowed
         components={{ p: "span" }}
       >
-        {escapeMoney(children)}
+        {keepNumbers(escapeMoney(children))}
       </ReactMarkdown>
     </span>
   );
@@ -138,6 +146,7 @@ export default function StudyPage() {
   const MAX_MESSAGES = 20; // 10 user + 10 assistant exchanges
   const TUTOR_MAX_MESSAGES = 50; // 25 user + 25 assistant exchanges
 
+  const [linkCopied, setLinkCopied] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [chatHistory, setChatHistory] = useState<ChatMessage[]>(() => readJson(`chat:${sessionId}`, []));
   const [chatResetId, setChatResetId] = useState<string>(() => conversationId(`chat_reset_id:${sessionId}`));
@@ -188,6 +197,16 @@ export default function StudyPage() {
   useEffect(() => {
     if (answers.length) writeJson(`quiz_progress:${sessionId}`, { answers, currentQ, phase: quizPhase });
   }, [answers, currentQ, quizPhase, sessionId]);
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setLinkCopied(true);
+      setTimeout(() => setLinkCopied(false), 2500);
+    } catch {
+      window.prompt("Copy this link:", window.location.href); // clipboard blocked
+    }
+  }
 
   function closeChat() {
     setChatOpen(false);
@@ -750,6 +769,17 @@ export default function StudyPage() {
 
         {/* Main content */}
         <main className={`flex-1 transition-[margin] duration-300 ${activeTab === "tutor" ? "flex flex-col min-h-0 overflow-hidden" : "px-6 py-8 pb-24 lg:pb-8"} ${chatOpen ? "lg:mr-[360px]" : ""}`}>
+
+          {(activeTab === "notes" || activeTab === "flashcards") && (
+            <div className="mb-6 flex flex-wrap gap-2 print:hidden">
+              <button onClick={copyLink} className="text-sm text-zinc-700 border border-zinc-300 rounded-lg px-3 py-1.5 hover:bg-zinc-50">
+                <span aria-live="polite">{linkCopied ? "Link copied" : "Copy link to share"}</span>
+              </button>
+              <button onClick={() => window.print()} className="text-sm text-zinc-700 border border-zinc-300 rounded-lg px-3 py-1.5 hover:bg-zinc-50">
+                Print or save as PDF
+              </button>
+            </div>
+          )}
 
           {session.was_truncated && activeTab === "notes" && (
             <p role="note" className="mb-6 max-w-[72ch] p-4 rounded-xl border border-amber-200 bg-amber-50 text-sm text-amber-900">

@@ -46,6 +46,9 @@ Return ONLY valid JSON with exactly two keys (no markdown fences, no explanation
 
 Rules:
 - content must be comprehensive educational prose covering the topic in depth
+- write content in the language the topic is written in
+- give the unit and time period with every amount (per month, per year)
+- if the answer depends on the country (law, money, health, school) and none is given, say in the first sentence which country the content covers
 - sources must be an array of 1-2 URL strings from your searches
 - Return ONLY valid JSON, no markdown fences, no explanation""" + SOURCE_RULES,
     )

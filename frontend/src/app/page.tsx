@@ -8,7 +8,7 @@ const FEATURES = [
   {
     id: "micro_learning",
     title: "Micro Learning",
-    body: "Short, punchy bullets. Just the essentials, fast.",
+    body: "Short points with only the most important facts.",
     icon: "⚡",
   },
   {
@@ -20,7 +20,7 @@ const FEATURES = [
   {
     id: "advanced",
     title: "Advanced",
-    body: "Full technical depth for graduate-level understanding.",
+    body: "All the detail, in technical language. For university level.",
     icon: "🎓",
   },
 ];
@@ -111,8 +111,7 @@ export default function LandingPage() {
         </h1>
         <p className="text-base text-zinc-500 max-w-md mt-5 leading-relaxed">
           Give Super Tutor a web link, a topic, a PDF or Word file, or pasted text.
-          Get structured notes, flashcards, a quiz and a personal tutor — tailored
-          to how you like to learn.
+          Get structured notes, flashcards, a quiz and a personal tutor, in the style you choose.
         </p>
         <Link
           href="/create"

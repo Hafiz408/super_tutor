@@ -202,3 +202,15 @@ html {
   .spinner { animation-duration: 3s; }
   .animate-bounce, .toast-slide-up { animation: none; }
 }
+
+/* ─── Print ──────────────────────────────────────────────────────── */
+@media print {
+  header, footer, nav, aside, [role="dialog"], button[aria-label="Open chat"] {
+    display: none !important;
+  }
+
+  /* Paper can't flip: print each card's back, which repeats the question above the answer. */
+  .flashcard-scene { break-inside: avoid; }
+  .flashcard-front { display: none !important; }
+  .flashcard-inner, .flashcard-back { transform: none !important; }
+}

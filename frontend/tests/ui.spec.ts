@@ -191,7 +191,7 @@ test("AI output never loads remote images", async ({ page }) => {
 
 const LONG = {
   status: "complete", session_id: "long1", source_title: "Long", tutoring_type: "advanced", session_type: "paste",
-  notes: "# First heading\n\nScaled by $\\sqrt{d_k}$. It costs $5 and $10 today.\n\n" + "Paragraph of text.\n\n".repeat(150),
+  notes: "# First heading\n\nScaled by $\\sqrt{d_k}$. It costs $5 and $10 today.\n\nRent is $40 \\times 1500 = 60{,}000$ here.\n\n" + "Paragraph of text.\n\n".repeat(150),
   flashcards: [], chat_intro: "Hi", was_truncated: true,
   quiz: [1, 2, 3].map((n) => ({ question: `Question ${n}?`, options: ["a", "b", "c", "d"], answer_index: 0, explanation: "" })),
 };
@@ -202,7 +202,7 @@ test("notes open at the top, with equations rendered and money left alone", asyn
   await expect(page.getByRole("heading", { name: "First heading" })).toBeInViewport();
   await page.waitForTimeout(500);
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
-  await expect(page.locator("article .katex")).toHaveCount(1);
+  await expect(page.locator("article .katex")).toHaveCount(2);
   await expect(page.getByText("It costs $5 and $10 today.")).toBeVisible();
   await expect(page.getByText("Only the first part was used.")).toBeVisible();
 });
@@ -266,4 +266,11 @@ test("a double Enter on Delete does not delete, and answering moves focus to Nex
   await expect(page.getByRole("button", { name: "Keep" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("link", { name: /long/i })).toBeVisible();
+});
+
+test("numbered text on a card keeps its first number", async ({ page }) => {
+  await page.route("**/sessions/long1", (r) => r.fulfill({ json: { ...LONG, flashcards: [{ front: "Steps?", back: "1) Ask 2) Wait" }] } }));
+  await page.goto("/study/long1");
+  await page.getByRole("navigation", { name: "Study sections" }).getByRole("button", { name: "Flashcards" }).click();
+  await expect(page.locator(".flashcard-back")).toContainText("1) Ask 2) Wait");
 });

@@ -361,7 +361,7 @@ async def _notes_step(step_input: StepInput, session_state: dict) -> StepOutput:
         notes = (
             notes
             + "\n\n---\n\n**Note:** This document was truncated due to length. "
-            "Upload a specific chapter or section for complete coverage."
+            "To cover the rest, start another session with just that part."
         )
 
     # Write to session_state — agno persists to SQLite in finally block
@@ -489,7 +489,9 @@ async def quiz_step(step_input: StepInput, session_state: dict) -> StepOutput:
 
         drafts = _parse_items(result.content, QuizDraft)[:_MAX_QUIZ]
         quiz = [QuizDraft(**d).shuffled().model_dump() for d in drafts]
-        quiz = await _drop_disputed(quiz, source_content, session_id, traces_db)
+        # Checked against the full source, not the notes: a simplification in the notes can be wrong.
+        full_source = session_state.get("source_content", "") or source_content
+        quiz = await _drop_disputed(quiz, full_source, session_id, traces_db)
         session_state["quiz"] = quiz
         logger.info("quiz step done — count=%d", len(quiz), extra={"session_id": session_id, "step": "quiz"})
         return StepOutput(content=json.dumps(quiz))

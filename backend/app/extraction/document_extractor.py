@@ -27,7 +27,7 @@ SCANNED_PDF_THRESHOLD: int = 200
 TRUNCATION_LIMIT: int = 50_000
 TRUNCATION_MARKER: str = (
     f"\n\n[Content truncated: document exceeds {TRUNCATION_LIMIT:,} characters. "
-    "Upload a specific chapter or section for full coverage.]"
+    "To cover the rest, start another session with just that part.]"
 )
 
 
@@ -164,6 +164,6 @@ def soft_truncate(text: str) -> tuple[str, bool]:
     )
     marker = (
         f"\n\n[Content truncated: document exceeds {limit:,} characters. "
-        "Upload a specific chapter or section for full coverage.]"
+        "To cover the rest, start another session with just that part.]"
     )
     return text[:boundary] + marker, True

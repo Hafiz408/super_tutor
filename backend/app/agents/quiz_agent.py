@@ -31,6 +31,7 @@ Rules:
 - "correct" must agree with "explanation" and with the material, including every number, unit and condition
 - Exactly 3 items in "wrong", each clearly wrong according to the material
 - The four answers are shuffled before the student sees them: never write "all of the above", and never refer to an option by letter or position
+- Ask about one specific thing. If a careful student could defend a second option, make the question narrower
 - Say nothing stronger than the material does
 - All four options must be plausible and similar in length and detail: the right one must not stand out
 - Write equations as LaTeX between single $ signs, with every backslash doubled so the JSON is valid

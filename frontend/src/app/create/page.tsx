@@ -15,9 +15,9 @@ const INPUT_MODES: { id: SessionType; label: string }[] = [
 ];
 
 const TUTORING_MODES: { id: TutoringType; label: string; description: string }[] = [
-  { id: "micro_learning", label: "Micro Learning", description: "Short, punchy bullets. Just the essentials, fast." },
+  { id: "micro_learning", label: "Micro Learning", description: "Short points with only the most important facts." },
   { id: "teaching_a_kid", label: "Plain & Simple", description: "Everyday words and comparisons. Good for kids, beginners and non-experts." },
-  { id: "advanced", label: "Advanced", description: "Full technical depth for graduate-level understanding." },
+  { id: "advanced", label: "Advanced", description: "All the detail, in technical language. For university level." },
 ];
 
 const inputClass =
@@ -251,7 +251,7 @@ function CreateForm() {
               className={inputClass}
               value={topic}
               onChange={(e) => setTopic(e.target.value)}
-              placeholder="e.g. How volcanoes form, the causes of World War I, basics of Kubernetes networking"
+              placeholder="e.g. How volcanoes form, causes of World War I, how to rent a flat in Canada"
               rows={3}
               maxLength={1000}
               style={{ resize: "vertical" }}
@@ -320,6 +320,7 @@ function CreateForm() {
             <li>We send it to an AI company, which writes your notes, cards and answers.</li>
             <li>We keep your material, notes and chats so you can come back to them. Anyone you give the page link to can see the notes, but not your chats.</li>
             <li>To erase everything, choose Delete next to it on the home page. Use the same device you made it on.</li>
+            <li>Nobody is alerted about what you write. If you are worried about your safety, tell an adult you trust or call your local emergency number.</li>
             <li>Please leave out names, passwords and private medical or money details.</li>
           </ul>
         </details>
@@ -344,7 +345,7 @@ function CreateForm() {
         {/* Opt-in generation checkboxes */}
         <fieldset className="border-none p-0 m-0">
           <legend className="text-sm font-medium text-zinc-500 mb-3">
-            Generate upfront <span className="text-zinc-500 font-normal">(optional — you can also generate later)</span>
+            Make these now <span className="text-zinc-500 font-normal">(optional — you can also generate later)</span>
           </legend>
           <div className="flex flex-col gap-2">
             <label className="flex items-center gap-3 cursor-pointer select-none">
@@ -354,7 +355,7 @@ function CreateForm() {
                 onChange={(e) => setGenerateFlashcards(e.target.checked)}
                 className="w-4 h-4 rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
               />
-              <span className="text-sm text-zinc-700">Flashcards <span className="text-zinc-500">(8-12 cards)</span></span>
+              <span className="text-sm text-zinc-700">Flashcards <span className="text-zinc-500">(about 10 cards)</span></span>
             </label>
             <label className="flex items-center gap-3 cursor-pointer select-none">
               <input
@@ -363,7 +364,7 @@ function CreateForm() {
                 onChange={(e) => setGenerateQuiz(e.target.checked)}
                 className="w-4 h-4 rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
               />
-              <span className="text-sm text-zinc-700">Quiz <span className="text-zinc-500">(8-10 questions)</span></span>
+              <span className="text-sm text-zinc-700">Quiz <span className="text-zinc-500">(about 9 questions)</span></span>
             </label>
           </div>
         </fieldset>
