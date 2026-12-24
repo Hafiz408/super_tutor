@@ -1,6 +1,6 @@
 # Super Tutor — Frontend
 
-Next.js 14 (App Router) frontend for Super Tutor. Provides the session creation form (URL, topic, paste, or file upload), a real-time SSE progress screen, and an interactive study view with notes, flashcards, quiz, a grounded chat panel, and a Personal Tutor tab backed by a 5-specialist Agno Team.
+Next.js 16 (App Router) frontend for Super Tutor. Provides the session creation form (URL, topic, paste, or file upload), a progress screen that polls the backend, and an interactive study view with notes, flashcards, quiz, a grounded chat panel, and a Personal Tutor tab backed by a 5-specialist Agno Team.
 
 ---
 
@@ -8,12 +8,12 @@ Next.js 14 (App Router) frontend for Super Tutor. Provides the session creation 
 
 | Layer | Technology |
 |-------|-----------|
-| Framework | Next.js 14 (App Router) |
+| Framework | Next.js 16 (App Router) |
 | Language | TypeScript |
 | Styling | Tailwind CSS |
 | Markdown rendering | react-markdown + remark-gfm |
 | Session persistence | `localStorage` (client-side only) |
-| Backend communication | `fetch` + native `EventSource` (SSE) |
+| Backend communication | `fetch` (JSON polling, and streamed SSE bodies for chat and tutor) |
 
 ---
 
@@ -24,15 +24,17 @@ frontend/src/
 ├── app/
 │   ├── layout.tsx                    # Root layout (nav, global styles)
 │   ├── page.tsx                      # Landing page — hero + feature cards + recent sessions
+│   ├── errors.ts                     # User-facing error messages (error_kind and HTTP failures)
+│   ├── storage.ts                    # Safe localStorage helpers + create-form draft
+│   ├── hooks/
+│   │   └── useRecentSessions.ts      # Recent sessions hook (localStorage-backed)
 │   ├── create/
 │   │   └── page.tsx                  # Session creation form (URL / topic / paste / upload tabs)
 │   ├── loading/
-│   │   └── page.tsx                  # SSE progress screen (EventSource consumer)
+│   │   └── page.tsx                  # Progress screen (polls GET /sessions/{id})
 │   └── study/
 │       └── [sessionId]/
 │           └── page.tsx              # Study session view (notes / flashcards / quiz / chat)
-├── hooks/
-│   └── useRecentSessions.ts          # Recent sessions hook (localStorage-backed)
 └── types/
     └── session.ts                    # Shared TypeScript types for all session data
 ```
@@ -47,7 +49,8 @@ frontend/src/
 
 - Displays a hero section with a CTA to `/create`
 - Shows three tutoring mode feature cards
-- Lists up to 5 recent sessions from `localStorage` (via `useRecentSessions`)
+- Lists up to 50 sessions from `localStorage` (via `useRecentSessions`)
+- Removing a session asks for a second press. If this browser created it (it holds a `delete_token`), the session is also deleted from the server via `DELETE /sessions/{id}` with `X-Delete-Token`; otherwise it is only removed from this device
 
 ---
 
@@ -57,26 +60,16 @@ frontend/src/
 
 The session creation form. Handles four input modes:
 
-```mermaid
-flowchart TD
-    A[Select tutoring mode\nmicro_learning / teaching_a_kid / advanced] --> B{Input mode tab}
-    B -- Article URL --> C[URL input field]
-    B -- Topic description --> D[Topic textarea]
-    B -- Paste text --> E[Paste textarea]
-    B -- Upload file --> F[PDF or DOCX file picker\nmax 20 MB]
-    C -- URL extraction fails --> G[Inline error + paste fallback textarea]
-    D --> H[Focus prompt\noptional]
-    E --> H
-    G --> H
-    F --> I[handleUploadSubmit\nPOST /sessions/upload multipart/form-data\ninline SSE consumer]
-    H --> J[Submit: POST /sessions]
-    J --> K[navigate /loading?session_id=...]
-    I -- progress/complete events --> L[navigate /loading?session_id=...\nor show error inline]
-```
+| Tab | Input | Endpoint |
+|-----|-------|----------|
+| **Web link** | URL (`https://` is added if missing) | `POST /sessions` |
+| **Topic** | Description, 10–1,000 characters | `POST /sessions` |
+| **Paste text** | 50–200,000 characters | `POST /sessions` |
+| **Upload file** | PDF or DOCX, max 20 MB | `POST /sessions/upload` (multipart) |
 
-**Error recovery:** If a URL session fails (paywall, invalid URL, empty content), the user is redirected back to `/create` with `?error=<kind>` query params. The form restores their tutoring mode and focus prompt, and reveals a paste-text fallback input.
+All four return `{session_id, delete_token}`, store the token locally and then navigate to `/loading`.
 
-**Upload flow:** The upload tab POSTs directly to `POST /sessions/upload` as `multipart/form-data` and consumes the SSE stream inline (no redirect to `/loading` until the `complete` event arrives). Pre-stream validation errors from the server (400/413/422) are displayed inline in the upload tab.
+**Error recovery:** If the request itself fails, the form keeps everything the user entered and shows the actual cause (offline, rate limited, invalid input, server error). If generation fails later, "Try again" on the loading page returns to `/create?error=<kind>` and the form is restored from a draft in `sessionStorage` (the selected file is held in memory, so it is lost on a full page reload).
 
 ---
 
@@ -84,26 +77,18 @@ flowchart TD
 
 **File:** `src/app/loading/page.tsx`
 
-Connects to the backend SSE stream and shows real-time progress.
+Polls `GET /sessions/{id}` every 3 seconds.
 
-```mermaid
-sequenceDiagram
-    participant Page as LoadingPage
-    participant ES as EventSource
-    participant API as Backend SSE
+| Response | Behaviour |
+|----------|-----------|
+| `pending` | Keep polling; progress messages advance on a timer |
+| `complete` | Cache the session in `localStorage`, go to `/study/{id}` |
+| `failed` | Show the message for `error_kind`, offer "Try again" |
+| 404 | "Session not found" |
+| 5xx, 429, network error | Treated as temporary; keep polling |
+| Nothing after 5 minutes | Offer "Keep waiting"; the session stays in Your sessions |
 
-    Page->>ES: new EventSource(/sessions/{id}/stream)
-    API-->>ES: event: progress {message}
-    ES-->>Page: update status message + progress bar
-    API-->>ES: event: warning {message}
-    ES-->>Page: show amber warning banner
-    API-->>ES: event: complete {SessionResult}
-    ES-->>Page: localStorage.setItem(session)\nnavigate /study/{id}
-    API-->>ES: event: error {kind}
-    ES-->>Page: navigate /create?error=...
-```
-
-**Progress bar:** Advances through weighted steps derived from `buildProgressSteps()` as SSE `progress` events arrive, giving visual feedback even before the final `complete` event. Steps are calculated from `inputMode`, `generateFlashcards`, and `generateQuiz` flags stored in `localStorage` before navigation.
+**Progress bar:** Steps come from `buildProgressSteps()`, based on the `input_mode`, `generate_flashcards` and `generate_quiz` query parameters. They are an estimate, not live backend progress.
 
 ---
 
@@ -111,11 +96,13 @@ sequenceDiagram
 
 **File:** `src/app/study/[sessionId]/page.tsx`
 
-The main study view, loaded entirely from `localStorage`. Three tabs + an optional chat panel.
+The main study view, loaded from `localStorage`, falling back to `GET /sessions/{id}`. Four tabs plus an optional chat panel.
+
+Notes and flashcards can be shared (copy link) and printed; the print stylesheet shows each card with its answer. AI output renders maths with KaTeX and never loads images.
 
 ```mermaid
 flowchart TD
-    A[Load session from localStorage] --> B{session found?}
+    A[Load session from localStorage,\nthen backend] --> B{session found?}
     B -- No --> C[Show error + link to /create]
     B -- Yes --> D[Render study view]
     D --> E{Active tab}
@@ -136,16 +123,16 @@ flowchart TD
 |-----|---------|-----------|
 | **Notes** | Markdown rendered with `react-markdown` | Generated during session creation |
 | **Flashcards** | Flip-card grid (8–12 cards) | On-demand via `POST /sessions/{id}/regenerate/flashcards` |
-| **Quiz** | Multiple-choice, question-by-question, then review | On-demand via `POST /sessions/{id}/regenerate/quiz` |
+| **Quiz** | Multiple-choice, question-by-question with explanations, then review | On-demand via `POST /sessions/{id}/regenerate/quiz` |
 | **Tutor** | Persistent multi-turn chat with a 5-specialist Agno Team | Live via `POST /tutor/{id}/stream` |
 
 #### Chat Panel (floating)
 
-- Floating button (bottom-right) toggles a slide-in panel
+- Floating button (bottom-right) toggles a slide-in panel; hidden on the Tutor tab
 - Opens with a persona-adapted greeting (`chat_intro` from `SessionResult`)
 - Streams tokens from `POST /chat/stream` using `ReadableStream` + `TextDecoder`
 - Sends only `{message, tutoring_type, session_id, chat_reset_id?}` — notes are loaded server-side from SQLite, not sent by the client
-- "Reset chat" button generates a new `chat_reset_id` (UUID) so the backend starts a fresh conversation history
+- "Reset chat" button generates a new `chat_reset_id` so the backend starts a fresh conversation history
 - Chat history is persisted to `localStorage` as `chat:{sessionId}` and displayed client-side
 
 #### Tutor Tab
@@ -153,8 +140,9 @@ flowchart TD
 - Dedicated full-panel chat interface (not the floating bubble)
 - Streams tokens from `POST /tutor/{session_id}/stream` using `ReadableStream` + `TextDecoder`
 - Sends only `{message, tutoring_type, session_id, tutor_reset_id}` — source content and notes are loaded server-side
-- Auto-triggers an introduction message on first open (fires once per session, tracked via `tutor_intro_seen:{sessionId}` in `localStorage`)
+- Shows the persona-adapted `chat_intro` as the first message (no backend call)
 - `tutor_reset_id` is persisted in `localStorage` (`tutor_reset_id:{sessionId}`); changing it starts a fresh conversation in SQLite without losing old history rows
+- "Go over it with the tutor" sends the first-try score and every missed question; "Practise the N I missed" replays only those
 - Tutor history is persisted to `localStorage` as `tutor_history:{sessionId}`
 - Handles SSE events: `stream_start`, `token`, `done`, `rejected` (off-topic guardrail), `error`
 
@@ -166,8 +154,8 @@ flowchart TD
 flowchart LR
     Create["Create Page\n/create"] -- POST /sessions\nor POST /sessions/upload --> API
     API -- session_id --> Loading["Loading Page\n/loading"]
-    Loading -- EventSource SSE --> API
-    API -- complete event\nSessionResult --> Loading
+    Loading -- poll GET /sessions/id --> API
+    API -- status: complete\nSessionResult --> Loading
     Loading -- localStorage.setItem --> LS[(localStorage)]
     Loading -- navigate --> Study["Study Page\n/study/id"]
     Study -- localStorage.getItem --> LS
@@ -176,7 +164,7 @@ flowchart LR
 ```
 
 **Why `localStorage`?**
-Session data is stored client-side so the study page loads instantly without a round-trip. The backend only stores workflow session state and agent traces for observability — it does not serve session data back to the frontend.
+Session data is stored client-side so the study page loads instantly without a round-trip. If it is missing (another device, cleared storage), the page fetches it from the backend.
 
 ---
 
@@ -190,20 +178,21 @@ There is no global state library. State lives in:
 | `localStorage: chat:{id}` | Floating chat history array (display only) | Until cleared by browser / user |
 | `localStorage: tutor_history:{id}` | Tutor tab conversation history | Until cleared by browser / user |
 | `localStorage: tutor_reset_id:{id}` | Active `tutor_reset_id` for conversation namespacing | Until cleared by browser / user |
-| `localStorage: tutor_intro_seen:{id}` | Whether the auto-intro has fired for this session | Until cleared by browser / user |
-| `localStorage: super_tutor_recent_sessions` | Last 5 session stubs | Managed by `useRecentSessions` hook |
+| `localStorage: quiz_progress:{id}` | Answers and position in the quiz | Until the session is removed |
+| `localStorage: delete_token:{id}` | Token required to delete the session from the server | Until the session is removed; kept on eviction |
+| `sessionStorage: create_draft` | Last submitted create form, for "Try again" | Until the session completes or the tab closes |
+| `localStorage: super_tutor_recent_sessions` | Last 50 session stubs | Managed by `useRecentSessions` hook |
 | React `useState` | UI-only state (active tab, quiz phase, chat open, tutor streaming) | Page lifetime |
 
 ### useRecentSessions Hook
 
-**File:** `src/hooks/useRecentSessions.ts`
+**File:** `src/app/hooks/useRecentSessions.ts`
 
 Maintains a list of up to 5 recent session stubs. On each `saveSession()` call:
 1. Deduplicates by `session_id`
 2. Prepends the new entry
-3. Evicts the oldest if `> 5` entries
+3. Evicts the oldest if `> 50` entries, clearing its local data except `delete_token` (the server copy and its link keep working)
 4. Shows a toast notification when eviction occurs
-5. Validates that the full session data still exists in `localStorage` before returning
 
 ---
 
@@ -231,10 +220,8 @@ interface SessionResult {
 }
 
 interface Flashcard { front: string; back: string; }
-interface QuizQuestion { question: string; options: string[]; answer_index: number; }
+interface QuizQuestion { question: string; options: string[]; answer_index: number; explanation?: string; }
 ```
-
-SSE event types mirror the backend stream events: `ProgressEvent`, `CompleteEvent`, `ErrorEvent`, `WarningEvent`.
 
 #### buildProgressSteps
 
@@ -246,7 +233,7 @@ function buildProgressSteps(
 ): string[]
 ```
 
-Returns an ordered list of progress messages for the loading page, matching the server-side workflow step order. `buildExpectedSteps` is kept as a legacy alias.
+Returns an ordered list of progress messages for the loading page, matching the server-side workflow step order.
 
 ---
 
@@ -277,3 +264,19 @@ Open `http://localhost:3000`.
 npm run build
 npm start
 ```
+
+---
+
+## Testing
+
+```bash
+npx tsc --noEmit && npm run lint
+
+# UI tests with a mocked API (no backend or AI key needed)
+npx playwright install chromium
+NEXT_PUBLIC_API_URL=http://localhost:8101 npm run build
+npx next start -p 3101 &
+PLAYWRIGHT_BASE_URL=http://localhost:3101 npx playwright test tests/ui.spec.ts
+```
+
+`tests/tutor-quiz.spec.ts` runs against a live backend and is skipped unless `PLAYWRIGHT_E2E=1`.

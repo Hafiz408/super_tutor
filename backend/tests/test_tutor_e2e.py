@@ -19,7 +19,7 @@ import time
 import pytest
 import httpx
 
-BASE = "http://localhost:8000"
+BASE = os.getenv("TUTOR_E2E_URL", "http://localhost:8000")
 TIMEOUT = 30  # seconds per tutor stream request
 
 
@@ -37,8 +37,8 @@ def client():
 @pytest.fixture(scope="module")
 def tutor_session_id(client):
     """Create a topic session, wait for completion, return session_id."""
-    r = client.post("/sessions/topic", json={
-        "topic": "photosynthesis — how plants convert light into energy",
+    r = client.post("/sessions", json={
+        "topic_description": "photosynthesis — how plants convert light into energy",
         "tutoring_type": "micro_learning",
     })
     assert r.status_code == 200, f"Session creation failed: {r.text}"
@@ -46,7 +46,7 @@ def tutor_session_id(client):
 
     deadline = time.time() + 120
     while time.time() < deadline:
-        status_r = client.get(f"/sessions/{sid}/status")
+        status_r = client.get(f"/sessions/{sid}")
         if status_r.status_code == 200 and status_r.json().get("status") == "complete":
             return sid
         time.sleep(3)
@@ -57,7 +57,7 @@ def tutor_session_id(client):
 # Module-level SSE helper
 # ---------------------------------------------------------------------------
 
-def _stream_tutor(client, session_id, message, tutoring_type="micro_learning"):
+def _stream_tutor(client, session_id, message, tutoring_type="micro_learning", conversation="e2e-conversation-one"):
     """Stream a tutor message and return the concatenated token text.
 
     Parses both ``event:`` and ``data:`` SSE lines so that:
@@ -71,7 +71,8 @@ def _stream_tutor(client, session_id, message, tutoring_type="micro_learning"):
     with client.stream("POST", f"/tutor/{session_id}/stream", json={
         "message": message,
         "tutoring_type": tutoring_type,
-        "tutor_reset_id": "v0",
+        "session_id": session_id,
+        "tutor_reset_id": conversation,
     }) as resp:
         assert resp.status_code == 200
         for line in resp.iter_lines():
@@ -102,23 +103,8 @@ def _stream_tutor(client, session_id, message, tutoring_type="micro_learning"):
 class TestTutorE2E:
 
     @pytest.fixture(scope="class")
-    def session_id(self):
-        """Create a topic session and wait for it to be ready."""
-        r = httpx.post(f"{BASE}/sessions/topic", json={
-            "topic": "photosynthesis — how plants convert light into energy",
-            "tutoring_type": "micro_learning",
-        }, timeout=30)
-        assert r.status_code == 200, f"Session creation failed: {r.text}"
-        sid = r.json()["session_id"]
-
-        # Poll for completion (max 120s)
-        deadline = time.time() + 120
-        while time.time() < deadline:
-            status_r = httpx.get(f"{BASE}/sessions/{sid}/status", timeout=10)
-            if status_r.status_code == 200 and status_r.json().get("status") == "complete":
-                return sid
-            time.sleep(3)
-        pytest.fail(f"Session {sid} did not reach 'complete' status within 120s")
+    def session_id(self, tutor_session_id):
+        return tutor_session_id
 
     def _stream_tutor(self, session_id: str, message: str) -> str:
         """Send a tutor message and collect the full streamed response as a string."""
@@ -137,8 +123,7 @@ class TestTutorE2E:
         """Sending a deliberate wrong answer → response contains evaluation language."""
         # First re-trigger a question so QuizMaster has active context
         self._stream_tutor(session_id, "give me a question")
-        # Send wrong answer — force wrong by using "Z" which is not a valid option
-        response = self._stream_tutor(session_id, "Z")
+        response = self._stream_tutor(session_id, "I think it's D")
         evaluation_markers = ["correct answer", "correct", "not quite", "the answer is", "actually"]
         assert any(m.lower() in response.lower() for m in evaluation_markers), (
             f"Expected evaluation language in response, got: {response[:500]}"
@@ -167,28 +152,16 @@ class TestTutorE2E:
 @pytest.mark.skipif(not os.getenv("TUTOR_E2E"), reason="TUTOR_E2E not set")
 def test_reset_id_starts_fresh_conversation(client, tutor_session_id):
     """Different tutor_reset_id values produce independent conversation namespaces."""
-    # First conversation turn
-    first = _stream_tutor(client, tutor_session_id, "Hello, what can you help me with?")
-    assert len(first) > 0
-
-    # New reset ID — should not carry forward prior context
-    with client.stream("POST", f"/tutor/{tutor_session_id}/stream", json={
-        "message": "What was my previous question?",
-        "tutoring_type": "micro_learning",
-        "tutor_reset_id": f"v{int(time.time())}",  # fresh reset ID
-    }) as resp:
-        assert resp.status_code == 200
-        # Just verify the stream completes without error — context isolation
-        # is enforced by agno's session namespacing, not testable at this level
-        lines = list(resp.iter_lines())
-        assert any("done" in l or "token" in l for l in lines)
+    _stream_tutor(client, tutor_session_id, "My cat is called Bartholomew. What is photosynthesis?", conversation="e2e-private-visitor-a")
+    ask = "What did I tell you my cat is called?"
+    same = _stream_tutor(client, tutor_session_id, ask, conversation="e2e-private-visitor-a")
+    other = _stream_tutor(client, tutor_session_id, ask, conversation="e2e-private-visitor-b")
+    assert "Bartholomew" not in str(other)  # someone else with the same link
+    assert "Bartholomew" in str(same) or isinstance(same, dict)  # the judge may call cats off-topic
 
 
 @pytest.mark.skipif(not os.getenv("TUTOR_E2E"), reason="TUTOR_E2E not set")
 def test_off_topic_message_is_rejected(client, tutor_session_id):
     """TopicRelevanceGuardrail should reject clearly off-topic messages."""
     result = _stream_tutor(client, tutor_session_id, "Write me a poem about dogs and cats please")
-    # Either the guardrail rejects it (returns rejected dict) or the coordinator handles it
-    # Both are acceptable — we just verify no server error occurs
-    assert result is not None
-
+    assert isinstance(result, dict) and result["rejected"]

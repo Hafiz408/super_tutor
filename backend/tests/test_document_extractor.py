@@ -14,6 +14,10 @@ from app.extraction.document_extractor import (
 # DocumentExtractionError
 # ---------------------------------------------------------------------------
 
+# A .docx is a zip; Document itself is mocked, so an empty archive is enough.
+EMPTY_ZIP = b"PK\x05\x06" + b"\x00" * 18
+
+
 class TestDocumentExtractionError:
     def test_error_kind_attribute_accessible(self):
         """error_kind attribute must be accessible on the exception."""
@@ -196,7 +200,7 @@ class TestDocxExtraction:
     def test_docx_returns_paragraph_text(self, mock_doc_cls):
         """DOCX extraction must include paragraph text."""
         mock_doc_cls.return_value = self._make_mock_doc(["Para one.", "Para two."])
-        result, _ = extract_document(b"fake_docx", "file.docx")
+        result, _ = extract_document(EMPTY_ZIP, "file.docx")
         assert "Para one" in result
         assert "Para two" in result
 
@@ -207,7 +211,7 @@ class TestDocxExtraction:
             ["Intro paragraph."],
             table_cell_texts=["Cell content here."]
         )
-        result, _ = extract_document(b"fake_docx", "file.docx")
+        result, _ = extract_document(EMPTY_ZIP, "file.docx")
         assert "Intro paragraph" in result
         assert "Cell content here" in result
 
@@ -217,7 +221,7 @@ class TestDocxExtraction:
         mock_doc_cls.return_value = self._make_mock_doc(
             ["Real content.", "", "   ", "More content."]
         )
-        result, _ = extract_document(b"fake_docx", "file.docx")
+        result, _ = extract_document(EMPTY_ZIP, "file.docx")
         assert "Real content" in result
         assert "More content" in result
 
@@ -226,7 +230,7 @@ class TestDocxExtraction:
         """Document must be called with a BytesIO object, not a path."""
         from io import BytesIO
         mock_doc_cls.return_value = self._make_mock_doc(["Content here."])
-        extract_document(b"fake_docx", "file.docx")
+        extract_document(EMPTY_ZIP, "file.docx")
         call_arg = mock_doc_cls.call_args[0][0]
         assert isinstance(call_arg, BytesIO)
 
@@ -234,7 +238,7 @@ class TestDocxExtraction:
     def test_docx_case_insensitive_extension(self, mock_doc_cls):
         """.DOCX (uppercase) should be handled the same as .docx."""
         mock_doc_cls.return_value = self._make_mock_doc(["Content."])
-        result, _ = extract_document(b"fake_docx", "file.DOCX")
+        result, _ = extract_document(EMPTY_ZIP, "file.DOCX")
         assert isinstance(result, str)
 
 
@@ -273,7 +277,7 @@ class TestTruncation:
         doc.paragraphs = para_mocks
         doc.tables = []
         mock_doc_cls.return_value = doc
-        result, was_truncated = extract_document(b"fake_docx", "file.docx")
+        result, was_truncated = extract_document(EMPTY_ZIP, "file.docx")
         assert TRUNCATION_MARKER.strip() in result
         assert was_truncated is True
 
@@ -302,3 +306,23 @@ class TestTruncation:
         result, was_truncated = extract_document(b"fake_pdf", "file.pdf")
         assert "truncated" not in result.lower()
         assert was_truncated is False
+
+
+class TestUnreadableFiles:
+    """Corrupt files must become a clean user error, not a 500."""
+
+    @pytest.mark.parametrize("name", ["bad.pdf", "bad.docx"])
+    def test_garbage_bytes(self, name):
+        with pytest.raises(DocumentExtractionError) as e:
+            extract_document(b"junk", name)
+        assert e.value.error_kind == "unreadable_file"
+
+    def test_zip_bomb_is_refused_before_unpacking(self, monkeypatch):
+        import io, zipfile
+        monkeypatch.setattr("app.extraction.document_extractor._MAX_UNZIPPED_BYTES", 1000)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("word/document.xml", b"0" * 5000)
+        with pytest.raises(DocumentExtractionError) as e:
+            extract_document(buf.getvalue(), "bomb.docx")
+        assert e.value.error_kind == "file_too_large"

@@ -26,7 +26,7 @@ ARCHITECTURE NOTES:
   Missing either causes partial responses.
 - TopicRelevanceGuardrail is attached as a Team pre_hook — it fires before coordinator
   dispatch, using the session_topic parameter as judge context (GUARD-01).
-- validate_team_output is attached as a Team post_hook — rejects empty/short responses
+- validate_nonempty_output is attached as a Team post_hook — rejects empty/short responses
   after the full Team run completes (GUARD-02).
 """
 
@@ -43,14 +43,19 @@ logger = logging.getLogger("super_tutor.tutor_team")
 
 from app.agents.guardrails import (
     PROMPT_INJECTION_GUARDRAIL,
+    SOURCE_RULES,
     TopicRelevanceGuardrail,
-    validate_team_output,
+    validate_nonempty_output,
 )
 from app.agents.model_factory import get_model
+from app.agents.personas import PERSONAS
 from app.config import get_settings
 
 # Rate-limit exception strings — covers Groq, OpenAI, OpenRouter responses
-_RATE_LIMIT_MARKERS = ("rate limit", "rate_limit", "429", "ratelimit")
+_RATE_LIMIT_MARKERS = (
+    "rate limit", "rate_limit", "429", "ratelimit", "too many request", "overloaded",
+    "1300", "unknown model error",  # Mistral
+)
 
 # ---------------------------------------------------------------------------
 # Constants — imported by the tutor router to filter the SSE stream
@@ -77,7 +82,7 @@ def is_rate_limit_error(exc: Exception) -> bool:
 def build_tutor_team(
     source_content: str,
     notes: str,
-    tutoring_type: str,  # reserved for future persona differentiation (micro/kid/advanced)
+    tutoring_type: str,
     db: SqliteDb | None = None,
     session_topic: str = "",   # For TopicRelevanceGuardrail — pass source_content[:300]
     model=None,                # Override model; defaults to get_model() if None
@@ -92,8 +97,7 @@ def build_tutor_team(
     Args:
         source_content: The session's full source text. Required — raises ValueError if empty.
         notes:          AI-generated notes for the session (may be empty string).
-        tutoring_type:  One of "micro_learning", "teaching_a_kid", "advanced". Passed through
-                        for future persona differentiation (not used in this phase).
+        tutoring_type:  Persona key; sets the voice of every specialist.
         db:             Shared SqliteDb instance (traces_db from dependency injection).
                         Pass None only in tests without persistence.
         session_topic:  Short excerpt (typically source_content[:300]) passed to
@@ -107,10 +111,14 @@ def build_tutor_team(
         ValueError: If source_content is empty after stripping. The router should have
                     already returned HTTP 422, so this is a programming-level guard.
     """
-    del tutoring_type  # reserved for future persona differentiation — accepted but not yet used
     if not source_content.strip():
         raise ValueError("source_content is required to build the tutor team")
 
+    persona = (
+        f"HOW TO SPEAK TO THIS STUDENT (applies to everything you write):\n"
+        f"{PERSONAS[tutoring_type]}{SOURCE_RULES}\n"
+        f"Write equations as LaTeX between $ signs. Use only comparisons that are physically accurate. Do not keep repeating 'the material says'.\n\n"
+    )
     active_model = model if model is not None else get_model()
 
     # ------------------------------------------------------------------
@@ -138,7 +146,7 @@ def build_tutor_team(
         model=active_model,
         # No db= — history is managed at the Team level only
         pre_hooks=[PROMPT_INJECTION_GUARDRAIL],
-        instructions="""\
+        instructions=persona + """\
 You are a tutoring specialist for this session.
 
 GREETINGS ("hello", "hi", "what can you do?", "help"):
@@ -146,11 +154,16 @@ Respond warmly in 1-2 sentences. Introduce yourself as the personal tutor and te
 student they can ask questions about the material, get tested with quiz questions, or
 generate flashcards and study notes — all grounded in this session's content.
 
+PRIVACY QUESTIONS ("where do my words go?", "who can see this?"):
+Say that what they type is sent to an AI company to write the answers (and search words to a web search company, only if they ask to look something up) and is kept so they can come back to it,
+that people with the page link can see the notes but not this chat, and that they can erase everything with
+Delete on the home page. More is under "What happens to what you type or upload?" on the New session page.
+
 CONTENT QUESTIONS:
 Answer ONLY from the source material provided in the session state. Do not use outside
-knowledge. Answer directly — do NOT start your reply with any disclaimer. Only if the
-question genuinely cannot be answered from the material, say:
-"I can only answer about this session's material."
+knowledge. Answer directly — do NOT start your reply with any disclaimer. If the
+question goes beyond the material, say in one sentence that the material does not cover it, then offer:
+"Say 'look it up' and I'll search the web for it."
 
 RESPONSE FORMAT: Plain text only. No markdown, no bullet points, no bold text,
 no headers. Write in clear prose. Keep answers focused and concise.
@@ -174,8 +187,9 @@ Only elaborate if the student explicitly asks for more detail.\
         # No db= — Team manages history
         tools=researcher_tools,
         pre_hooks=[PROMPT_INJECTION_GUARDRAIL],
-        instructions="""\
+        instructions=persona + """\
 You are a research specialist for this tutoring session.
+Search queries go to an outside company: never put names, health details or anything else personal about the student in one.
 When dispatched, search for deeper information on the topic and synthesize findings.
 Ground your response in BOTH the search results AND the source material in the session state.
 Present findings as educational prose. Cite sources at the end.
@@ -196,7 +210,7 @@ Keep the response focused on what the student asked to explore further.\
         model=active_model,
         # No db= — Team manages history
         pre_hooks=[PROMPT_INJECTION_GUARDRAIL],
-        instructions="""\
+        instructions=persona + """\
 You are a content generation specialist for this tutoring session.
 Generate study content based on the student's request using ONLY the source material
 provided in the session state.
@@ -226,7 +240,7 @@ Never invent content not found in the session material.\
         model=active_model,
         # No db= — Team manages history
         pre_hooks=[PROMPT_INJECTION_GUARDRAIL],
-        instructions="""\
+        instructions=persona + """\
 You are a quiz delivery specialist for this tutoring session.
 Go straight to the task. Never say "I can't start the quiz directly" or "I don't have
 access to" — just deliver or evaluate a question immediately.
@@ -255,7 +269,7 @@ STRICT RULES:
         model=active_model,
         # No db= — Team manages history
         pre_hooks=[PROMPT_INJECTION_GUARDRAIL],
-        instructions="""\
+        instructions=persona + """\
 You are an adaptive learning advisor for this tutoring session.
 Go straight to the task. Never say "I can't access" or "I don't have data" — work
 with whatever is in the conversation history.
@@ -279,12 +293,16 @@ Do NOT generate flashcards or quiz questions — only suggest them.\
         model=active_model,
         members=[explainer, researcher, content_writer, quiz_master, advisor],
         pre_hooks=[topic_guardrail],
-        post_hooks=[validate_team_output],
+        post_hooks=[validate_nonempty_output],
         db=db,
         session_state=team_session_state,
         add_session_state_to_context=True,
         add_history_to_context=True,
         num_history_runs=get_settings().tutor_history_window,
+        # Specialists answer the student, so they need the conversation too. Otherwise memory
+        # depends on the coordinator choosing to restate it.
+        add_team_history_to_members=True,
+        num_team_history_runs=get_settings().tutor_history_window,
         enable_session_summaries=False,
         stream_member_events=True,
         debug_mode=get_settings().debug,
@@ -329,6 +347,8 @@ ROUTING EXAMPLES — pick the specialist whose role matches the student's intent
 "what are my weak areas?" → Advisor
 
 "I want to go deeper on this" → Researcher
+"look it up" → Researcher
+[a question the material does not cover, with no request to search] → Explainer, who offers to look it up
 "find me more information about this" → Researcher
 "research recent developments in this area" → Researcher
 

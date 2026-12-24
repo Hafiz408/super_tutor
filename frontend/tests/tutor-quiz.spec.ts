@@ -20,30 +20,25 @@ test.describe('Tutor Quiz Mode', () => {
 
   test('quiz me flow delivers MCQ and evaluates answer', async ({ page }) => {
     // 1. Navigate to home page
-    await page.goto('/');
+    await page.goto('/create');
     await expect(page).toHaveTitle(/Super Tutor/i, { timeout: 10_000 });
 
     // 2. Select Topic tab and submit
-    await page.getByRole('button', { name: /topic/i }).click();
-    await page.getByPlaceholder(/topic/i).fill('photosynthesis — how plants convert light into energy');
+    await page.getByRole('button', { name: 'Topic' }).click();
+    await page.getByLabel(/what do you want to learn about/i).fill('photosynthesis — how plants convert light into energy');
 
-    // Select Micro Learning tutoring type if selector is present
-    const learningSelect = page.locator('select, [data-testid="tutoring-type"]').first();
-    if (await learningSelect.count() > 0) {
-      await learningSelect.selectOption({ label: /micro/i });
-    }
+    await page.getByText('Micro Learning').click();
 
-    await page.getByRole('button', { name: /generate|start|create/i }).click();
+    await page.getByRole('button', { name: /generate my study session/i }).click();
 
     // 3. Wait for study page to load (notes tab visible)
-    await expect(page.getByText(/notes/i)).toBeVisible({ timeout: 90_000 });
+    await expect(page.getByRole('button', { name: 'Notes' }).first()).toBeVisible({ timeout: 90_000 });
 
     // 4. Click Personal Tutor tab
-    await page.getByRole('button', { name: /personal tutor|tutor/i }).click();
+    await page.getByRole('button', { name: 'Personal Tutor' }).click();
 
-    // 5. Wait for intro message (streaming — allow up to 30s)
-    await expect(page.locator('[data-testid="tutor-chat"], .tutor-chat, #tutor-panel').first())
-      .toContainText(/hello|welcome|i can/i, { timeout: 30_000 });
+    // 5. Static intro message
+    await expect(page.getByTestId('tutor-chat')).toContainText(/ask me anything/i, { timeout: 30_000 });
 
     // 6. Type "quiz me" and send
     const input = page.getByPlaceholder(/ask|message|type/i).last();

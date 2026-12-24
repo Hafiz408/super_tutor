@@ -9,6 +9,17 @@ body {
   color: #18181b;
 }
 
+/* ─── Keyboard focus ─────────────────────────────────────────────── */
+/* !important: utilities such as focus:outline-none must not hide it. */
+:focus-visible {
+  outline: 3px solid #18181b !important;
+  outline-offset: 2px !important;
+}
+
+html {
+  scroll-padding-top: 72px; /* keep focused items clear of the sticky header */
+}
+
 /* ─── Spinner ────────────────────────────────────────────────────── */
 @keyframes _spin {
   to { transform: rotate(360deg); }
@@ -52,6 +63,19 @@ body {
   margin-bottom: 1rem;
 }
 
+/* Tailwind's reset removes list markers */
+.prose ul { list-style: disc; }
+.prose ol { list-style: decimal; }
+
+.prose {
+  overflow-wrap: break-word;
+}
+
+.prose pre {
+  overflow-x: auto;
+  margin-bottom: 1rem;
+}
+
 .prose li {
   margin-bottom: 0.25rem;
   line-height: 1.65;
@@ -85,6 +109,8 @@ body {
 
 /* Markdown tables in prose — required for ContentWriter flashcard output (CONTENT-02) */
 .prose table {
+  display: block; /* wide tables scroll instead of stretching the page */
+  overflow-x: auto;
   border-collapse: collapse;
   width: 100%;
   margin-bottom: 1rem;
@@ -116,6 +142,7 @@ body {
 
 .flashcard-inner {
   display: grid;
+  min-height: 120px;
   width: 100%;
   transition: transform 0.3s ease-in-out;
   transform-style: preserve-3d;
@@ -154,4 +181,30 @@ body {
 
 .toast-slide-up {
   animation: _toast-in 0.2s ease-out;
+}
+
+/* ─── Reduced motion ─────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  /* Slow the spinner rather than freezing it — it still signals progress */
+  .spinner { animation-duration: 3s; }
+  .animate-bounce, .toast-slide-up { animation: none; }
+}
+
+/* ─── Print ──────────────────────────────────────────────────────── */
+@media print {
+  header, footer, nav, aside, [role="dialog"], button[aria-label="Open chat"] {
+    display: none !important;
+  }
+
+  /* Paper can't flip: print each card's back, which repeats the question above the answer. */
+  .flashcard-scene { break-inside: avoid; }
+  .flashcard-front { display: none !important; }
+  .flashcard-inner, .flashcard-back { transform: none !important; }
 }

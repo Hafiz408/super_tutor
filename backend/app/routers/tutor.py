@@ -13,6 +13,7 @@ from app.agents.tutor_team import build_tutor_team, is_rate_limit_error, TUTOR_T
 from app.agents.model_factory import get_fallback_model
 from app.dependencies import get_traces_db, limiter
 from app.config import get_settings
+from app.utils.session_status import is_deleted, purge_if_deleted
 from app.workflows.session_workflow import build_session_workflow
 
 logger = logging.getLogger("super_tutor.tutor")
@@ -39,6 +40,9 @@ async def tutor_stream(
     CRITICAL: Uses team.arun(stream=True) — a native async generator in agno 2.5.8.
     Do NOT use asyncio.to_thread here (RESEARCH.md Pitfall 1: breaks streaming).
     """
+    if is_deleted(session_id):
+        raise HTTPException(status_code=404, detail="This session was deleted.")
+
     # Load session from SQLite session state — authoritative source.
     try:
         wf = build_session_workflow(session_id=session_id, session_db=traces_db)
@@ -79,7 +83,7 @@ async def tutor_stream(
         notes=notes,
         tutoring_type=body.tutoring_type,
         db=traces_db,
-        session_topic=source_content[:300],
+        session_topic=f"{session_state.get('title', '')}\n{source_content[:1000]}",
     )
     team = build_tutor_team(**team_kwargs)
 
@@ -127,64 +131,44 @@ async def tutor_stream(
             ).lower()
             if "not related" in err_str or "off_topic" in err_str or "off-topic" in err_str:
                 raise InputCheckError("Message is not related to the session topic.")
-            if any(m in err_str for m in ("rate limit", "rate_limit", "1300", "429", "too many request", "unknown model error")):
-                raise RuntimeError("rate_limit_error")
-            raise RuntimeError("team_run_error")
+            raise RuntimeError(err_str or "team_run_error")
 
     async def event_generator() -> AsyncGenerator[dict, None]:
         yield {"event": "stream_start", "data": json.dumps({})}
-
         try:
-            async for event in _stream_team(team, body.message):
-                yield event
+            try:
+                async for event in _stream_team(team, body.message):
+                    yield event
+            except InputCheckError:
+                raise
+            except Exception as e:
+                if fallback_model is None:
+                    raise
+                # Any failure, not just rate limits: after one reply from the fallback, its tool-call ids
+                # are in the history, and Mistral rejects those (400) on every later message.
+                logger.warning("Primary model failed, using fallback — session_id=%s error=%.200s", session_id, e)
+                yield {"event": "token", "data": json.dumps({"token": "\n*(Switching to backup model…)*\n\n"})}
+                async for event in _stream_team(build_tutor_team(**team_kwargs, model=fallback_model), body.message):
+                    yield event
             logger.info("Tutor stream done", extra={"session_id": session_id})
             yield {"event": "done", "data": json.dumps({})}
-
         except InputCheckError:
-            logger.info("Topic guardrail triggered — session_id=%s user_message=%s", session_id, body.message[:100])
+            logger.info("Topic guardrail triggered — session_id=%s", session_id)
             yield {
                 "event": "rejected",
                 "data": json.dumps({
                     "reason": "That's outside what we're studying today. Let's stay focused on the session material."
                 }),
             }
-        except RuntimeError as e:
-            if str(e) == "team_run_error":
-                logger.warning("Tutor run error event received — session_id=%s", session_id)
-                yield {"event": "error", "data": json.dumps({"error": "Something went wrong. Please try again."})}
-            elif str(e) == "rate_limit_error" and fallback_model is not None:
-                logger.warning(
-                    "Primary model rate-limited (Team event), switching to fallback — session_id=%s", session_id
-                )
-                fallback_team = build_tutor_team(**team_kwargs, model=fallback_model)
-                yield {"event": "token", "data": json.dumps({"token": "\n*(Switching to backup model…)*\n\n"})}
-                try:
-                    async for event in _stream_team(fallback_team, body.message):
-                        yield event
-                    logger.info("Tutor stream done (fallback) — session_id=%s", session_id)
-                    yield {"event": "done", "data": json.dumps({})}
-                except Exception as e2:
-                    logger.error("Fallback tutor stream error: %s", e2, exc_info=True)
-                    yield {"event": "error", "data": json.dumps({"error": "Both primary and backup models failed. Please try again later."})}
-            else:
-                raise
         except Exception as e:
-            if is_rate_limit_error(e) and fallback_model is not None:
-                logger.warning(
-                    "Primary model rate-limited, switching to fallback — session_id=%s", session_id
-                )
-                fallback_team = build_tutor_team(**team_kwargs, model=fallback_model)
-                yield {"event": "token", "data": json.dumps({"token": "\n*(Switching to backup model…)*\n\n"})}
-                try:
-                    async for event in _stream_team(fallback_team, body.message):
-                        yield event
-                    logger.info("Tutor stream done (fallback) — session_id=%s", session_id)
-                    yield {"event": "done", "data": json.dumps({})}
-                except Exception as e2:
-                    logger.error("Fallback tutor stream error: %s", e2, exc_info=True)
-                    yield {"event": "error", "data": json.dumps({"error": "Both primary and backup models failed. Please try again later."})}
-            else:
-                logger.error("Tutor stream error: %s", e, exc_info=True, extra={"session_id": session_id})
-                yield {"event": "error", "data": json.dumps({"error": "Something went wrong. Please try again."})}
+            logger.error("Tutor stream error: %s", e, exc_info=True, extra={"session_id": session_id})
+            message = (
+                "The tutor is busy right now. Please try again in a minute."
+                if is_rate_limit_error(e)
+                else "Something went wrong. Please try again."
+            )
+            yield {"event": "error", "data": json.dumps({"error": message})}
+        finally:
+            purge_if_deleted(traces_db, session_id)
 
     return EventSourceResponse(event_generator())

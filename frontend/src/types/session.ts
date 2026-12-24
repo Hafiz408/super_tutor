@@ -21,6 +21,7 @@ export interface QuizQuestion {
   question: string;
   options: string[]; // exactly 4
   answer_index: number; // 0-3
+  explanation?: string; // why the answer is right (absent on older sessions)
 }
 
 export interface SessionResult {
@@ -56,6 +57,12 @@ const BASE_STEPS_URL = [
   "Generating title...",
 ] as const;
 
+const BASE_STEPS_PASTE = [
+  "Reading your text...",
+  "Crafting your notes...",
+  "Generating title...",
+] as const;
+
 const BASE_STEPS_TOPIC = [
   "Researching your topic...",
   "Crafting your notes...",
@@ -84,6 +91,8 @@ export function buildProgressSteps(
     ? [...BASE_STEPS_TOPIC]
     : inputMode === "upload"
     ? [...BASE_STEPS_UPLOAD]
+    : inputMode === "paste"
+    ? [...BASE_STEPS_PASTE]
     : [...BASE_STEPS_URL];
 
   const titleIndex = base.indexOf("Generating title...");
@@ -97,6 +106,3 @@ export function buildProgressSteps(
     ...base.slice(titleIndex),
   ];
 }
-
-// Legacy alias — keeps any existing imports working
-export const buildExpectedSteps = buildProgressSteps;

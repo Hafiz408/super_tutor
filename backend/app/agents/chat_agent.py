@@ -1,6 +1,6 @@
 from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
-from app.agents.guardrails import PROMPT_INJECTION_GUARDRAIL, validate_substantive_output
+from app.agents.guardrails import PROMPT_INJECTION_GUARDRAIL, SOURCE_RULES, validate_nonempty_output
 from app.agents.model_factory import get_model
 from app.agents.personas import PERSONAS
 from app.config import get_settings
@@ -23,7 +23,7 @@ def build_chat_agent(tutoring_type: str, notes: str, db: SqliteDb | None = None)
         num_history_runs=get_settings().chat_history_window,
         enable_session_summaries=False,
         pre_hooks=[PROMPT_INJECTION_GUARDRAIL],
-        post_hooks=[validate_substantive_output],
+        post_hooks=[validate_nonempty_output],
         instructions=f"""{persona}
 
 You are a tutoring assistant helping a student understand the session material below.
@@ -37,5 +37,5 @@ two or three sentences is usually enough. Only elaborate if the student explicit
 
 --- SESSION MATERIAL ---
 {notes}
---- END MATERIAL ---""",
+--- END MATERIAL ---""" + SOURCE_RULES,
     )

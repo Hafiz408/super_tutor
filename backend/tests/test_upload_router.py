@@ -1,5 +1,5 @@
 """
-Router tests for POST /sessions/upload SSE endpoint.
+Router tests for the POST /sessions/upload endpoint.
 
 Tests exercise the HTTP layer without hitting real AI agents, databases,
 or file extraction. All external side-effects are patched out.
@@ -7,8 +7,7 @@ or file extraction. All external side-effects are patched out.
 Pattern mirrors test_sessions_router.py: sync TestClient, per-test patches,
 no asyncio marks.
 """
-import json
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -33,110 +32,37 @@ def client():
 
 
 # ---------------------------------------------------------------------------
-# Helpers
+# Happy path: responds with a session id and hands the text to the shared pipeline
 # ---------------------------------------------------------------------------
 
 
-def parse_sse_events(lines):
-    """Parse SSE data lines from an iterable of text lines."""
-    events = []
-    current_event_type = "message"
-    for line in lines:
-        if line.startswith("event:"):
-            current_event_type = line[len("event:"):].strip()
-        elif line.startswith("data:"):
-            data_str = line[len("data:"):].strip()
-            try:
-                events.append({"event": current_event_type, "data": json.loads(data_str)})
-            except json.JSONDecodeError:
-                events.append({"event": current_event_type, "data": data_str})
-            current_event_type = "message"  # reset after data line
-    return events
+@pytest.mark.parametrize("name", ["notes.pdf", "lecture.docx"])
+def test_valid_file_starts_pipeline(client, name):
+    with (
+        patch("app.routers.upload.extract_document", return_value=("Study text", True)),
+        patch("app.routers.upload.start_pipeline", return_value={"session_id": "x"}) as start,
+    ):
+        r = client.post(
+            "/sessions/upload",
+            files={"file": (name, b"x")},
+            data={"tutoring_type": "advanced", "focus_prompt": "dates"},
+        )
+    assert r.status_code == 200
+    _, params, _ = start.call_args.args
+    assert r.json() == {"session_id": "x"}
+    assert params["document_text"] == "Study text"
+    assert (params["source"], params["was_truncated"], params["focus_prompt"]) == (name, True, "dates")
 
 
-# ---------------------------------------------------------------------------
-# TEST 1 — Happy path: valid PDF produces SSE stream with required events
-# ---------------------------------------------------------------------------
+def test_unknown_tutoring_type_is_rejected(client):
+    r = client.post("/sessions/upload", files={"file": ("a.pdf", b"x")}, data={"tutoring_type": "bogus"})
+    assert r.status_code == 422
 
 
-@patch("app.routers.upload.extract_document", return_value=("Extracted study content " * 20, False))
-@patch("app.routers.upload.run_workflow_background", new_callable=AsyncMock)
-@patch("app.routers.upload.create_session_status")
-def test_valid_pdf_produces_sse_stream(mock_create_status, mock_workflow, mock_extract, client):
-    """POST /sessions/upload with a valid PDF returns a 200 SSE stream with progress and complete events."""
-    pdf_bytes = b"%PDF fake"
-    with client.stream(
-        "POST",
-        "/sessions/upload",
-        files={"file": ("notes.pdf", pdf_bytes, "application/pdf")},
-        data={"tutoring_type": "advanced"},
-    ) as response:
-        assert response.status_code == 200
-        lines = list(response.iter_lines())
-
-    events = parse_sse_events(lines)
-    event_types = [e["event"] for e in events]
-    messages = [
-        e["data"].get("message", "")
-        for e in events
-        if isinstance(e["data"], dict)
-    ]
-
-    # Must include a progress event with "Reading your file..." message
-    assert any("Reading your file" in m for m in messages), (
-        f"Expected 'Reading your file...' in SSE messages; got: {messages}"
-    )
-
-    # Must include exactly one 'complete' event with session_id
-    complete_events = [e for e in events if e["event"] == "complete"]
-    assert len(complete_events) == 1, (
-        f"Expected exactly 1 'complete' event; got: {complete_events}"
-    )
-    assert "session_id" in complete_events[0]["data"], (
-        f"'complete' event must carry session_id; got: {complete_events[0]}"
-    )
-
-
-# ---------------------------------------------------------------------------
-# TEST 2 — Valid .docx file produces SSE stream with required events
-# ---------------------------------------------------------------------------
-
-
-@patch("app.routers.upload.extract_document", return_value=("Extracted study content " * 20, False))
-@patch("app.routers.upload.run_workflow_background", new_callable=AsyncMock)
-@patch("app.routers.upload.create_session_status")
-def test_valid_docx_produces_sse_stream(mock_create_status, mock_workflow, mock_extract, client):
-    """POST /sessions/upload with a valid .docx returns a 200 SSE stream with progress and complete events."""
-    docx_bytes = b"PK\x03\x04"
-    with client.stream(
-        "POST",
-        "/sessions/upload",
-        files={"file": ("lecture.docx", docx_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
-        data={"tutoring_type": "advanced"},
-    ) as response:
-        assert response.status_code == 200
-        lines = list(response.iter_lines())
-
-    events = parse_sse_events(lines)
-    messages = [
-        e["data"].get("message", "")
-        for e in events
-        if isinstance(e["data"], dict)
-    ]
-
-    # Must include a progress event with "Reading your file..." message
-    assert any("Reading your file" in m for m in messages), (
-        f"Expected 'Reading your file...' in SSE messages; got: {messages}"
-    )
-
-    # Must include exactly one 'complete' event with session_id
-    complete_events = [e for e in events if e["event"] == "complete"]
-    assert len(complete_events) == 1, (
-        f"Expected exactly 1 'complete' event; got: {complete_events}"
-    )
-    assert "session_id" in complete_events[0]["data"], (
-        f"'complete' event must carry session_id; got: {complete_events[0]}"
-    )
+def test_corrupt_file_returns_422_not_500(client):
+    r = client.post("/sessions/upload", files={"file": ("a.docx", b"junk")}, data={"tutoring_type": "advanced"})
+    assert r.status_code == 422
+    assert r.json()["detail"]["error_kind"] == "unreadable_file"
 
 
 # ---------------------------------------------------------------------------

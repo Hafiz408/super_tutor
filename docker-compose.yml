@@ -3,6 +3,7 @@ services:
     build:
       context: ./backend
     image: super_tutor_backend
+    stop_grace_period: 70s # shutdown waits up to 60s for sessions being generated
     ports:
       - "8000:8000"
     volumes:

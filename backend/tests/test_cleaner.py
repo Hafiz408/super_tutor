@@ -108,3 +108,22 @@ class TestEmptyAndEdgeCases:
         result = clean_extracted_content(text)
         assert "<" not in result
         assert "test" in result
+
+
+class TestStudyMaterialSurvives:
+    """The old pattern deleted everything between a "<" and a later ">"."""
+
+    @pytest.mark.parametrize("text", [
+        "if a < b then stop.\n\nA whole paragraph.\n\nwhen c > d",
+        "vector<int> and List<String>",
+        "10\u2075 is not 105, and 2\u00b3 is 8",
+    ])
+    def test_unchanged(self, text):
+        assert clean_extracted_content(text) == text
+
+    def test_hostile_input_is_fast(self):
+        import time
+        start = time.monotonic()
+        clean_extracted_content("<" * 200_000)
+        clean_extracted_content("<p " * 60_000)
+        assert time.monotonic() - start < 2

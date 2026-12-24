@@ -31,11 +31,11 @@ Super Tutor is a full-stack agentic application built on [Agno](https://app.agno
 ┌─────────────────────────────────────────────────────────┐
 │                     Browser (Next.js)                    │
 │  /create → POST /sessions (or /sessions/upload)          │
-│         → /loading (SSE) → /study/id                     │
+│         → /loading (polls) → /study/id                   │
 └───────────────────────────┬─────────────────────────────┘
                             │ HTTP / SSE
 ┌───────────────────────────▼─────────────────────────────┐
-│              FastAPI Backend (Agno + AgentOS)             │
+│              FastAPI Backend (Agno)                       │
 │                                                          │
 │  ┌──────────┐  ┌──────────┐  ┌───────────┐  ┌─────────┐  │
 │  │ /sessions│  │ /sessions│  │/chat      │  │ /tutor  │  │
@@ -57,8 +57,8 @@ Super Tutor is a full-stack agentic application built on [Agno](https://app.agno
 │  └──────────────────────────────┘                        │
 │                                                          │
 │  ┌──────────────────────────────────────────────────┐    │
-│  │  AgentOS (app.agno.com)                          │    │
-│  │  SQLite traces · Workflow session state          │    │
+│  │  SQLite                                          │    │
+│  │  Sessions · conversations · status               │    │
 │  └──────────────────────────────────────────────────┘    │
 └─────────────────────────────────────────────────────────┘
 ```
@@ -77,11 +77,14 @@ sequenceDiagram
     participant Extract as trafilatura / pypdf / python-docx
 
     Browser->>API: POST /sessions {url|topic|paste, tutoring_type}\nor POST /sessions/upload {file, tutoring_type}
-    API-->>Browser: {session_id}
-    Browser->>API: GET /sessions/{id}/stream (SSE)\n(upload endpoint streams inline)
+    API-->>Browser: {session_id, delete_token}
+    loop every 3 seconds
+        Browser->>API: GET /sessions/{id}
+        API-->>Browser: {status: pending}
+    end
 
     alt URL input
-        API->>Extract: fetch and parse URL (trafilatura)
+        API->>Extract: fetch URL (public addresses only), parse HTML or PDF
         Extract-->>API: article text
     else Topic input
         API->>ResA: research topic (Tavily web search)
@@ -98,7 +101,7 @@ sequenceDiagram
     NoteA-->>WF: markdown notes
     WF-->>API: notes + AI-generated title
 
-    API-->>Browser: SSE event: complete {session_id, notes, ...}
+    API-->>Browser: {status: complete, notes, ...}
     Browser->>Browser: localStorage.setItem(session)
     Browser->>Browser: navigate /study/{id}
 ```
@@ -110,7 +113,7 @@ sequenceDiagram
 | Mode | Description | Best For |
 |------|-------------|----------|
 | **Micro Learning** | Short bullets, bold key terms, ultra-concise | Quick review, time-limited study |
-| **Teaching a Kid** | Plain language, everyday analogies, no jargon | First-time learners, building intuition |
+| **Plain & Simple** (`teaching_a_kid`) | Everyday words, one clear comparison, short notes | Kids, beginners, non-experts |
 | **Advanced** | Graduate-level depth, precise terminology, caveats | Deep technical study, expert review |
 
 ---
@@ -144,7 +147,7 @@ Key properties:
 | **Persona-adapted** | Inherits the same tutoring mode (Micro / Kid / Advanced) as the rest of the session |
 | **Server-side notes** | Notes are loaded from SQLite using `session_id` — the client does not re-send them |
 | **Persistent memory** | Conversation history stored in SQLite via Agno and replayed by the agent on every request |
-| **Resettable** | Client can send a `chat_reset_id` to start a fresh conversation while keeping the session data intact |
+| **Resettable** | `chat_reset_id` is a random id per browser; a new one starts a fresh conversation |
 | **Stateless construction** | A fresh agent object is built per request; the DB provides continuity, so no server-side session state is needed |
 | **Guardrailed** | Prompt-injection pre-hook and substantive-output post-hook |
 
@@ -172,10 +175,10 @@ Key properties:
 |----------|-----------|
 | **Route mode** | Coordinator delegates to exactly one specialist per message — no synthesis step |
 | **Topic guardrail** | `TopicRelevanceGuardrail` pre-hook rejects off-topic messages before LLM dispatch |
-| **Server-side context** | `source_content` and `notes` loaded from SQLite — client sends only `{message, tutoring_type, session_id}` |
+| **Server-side context** | `source_content` and `notes` loaded from SQLite — client sends only `{message, tutoring_type, session_id, tutor_reset_id}` |
 | **Persistent history** | Team conversation stored in SQLite under namespace `tutor:{session_id}:{reset_id}` |
-| **Resettable** | `tutor_reset_id` field starts a fresh conversation without deleting existing history rows |
-| **Fallback model** | On provider rate-limit, switches to `AGENT_FALLBACK_MODEL` transparently |
+| **Private** | `tutor_reset_id` is a random id per browser, so people sharing a session link never share a conversation. A new id starts a fresh one |
+| **Fallback model** | If the main provider fails, the reply comes from `AGENT_FALLBACK_MODEL` |
 
 ---
 
@@ -183,20 +186,24 @@ Key properties:
 
 | Guardrail | Scope | Hook Type | What It Does |
 |-----------|-------|-----------|-------------|
-| `PromptInjectionGuardrail` | All agents | pre-hook | Blocks injection attempts before the LLM sees input |
-| `validate_substantive_output` | All agents | post-hook | Rejects empty or suspiciously short responses |
+| `PromptInjectionGuardrail` | Chat, tutor and research agents | pre-hook | Blocks common injection phrases in what a student types |
+| `SOURCE_RULES` | Every agent that reads source material | instruction | Treats commands found in study material as text, not instructions; copies numbers and conditions exactly |
+| `validate_substantive_output` | Notes, flashcard, quiz and research agents | post-hook | Rejects empty or suspiciously short responses |
 | `TopicRelevanceGuardrail` | TutorTeam | pre-hook (Team) | Rejects off-topic messages before coordinator dispatch, using session content as judge context |
-| `validate_team_output` | TutorTeam | post-hook (Team) | Rejects empty or short Team responses after the full run completes |
+| `validate_nonempty_output` | Chat, TutorTeam | post-hook | Rejects empty replies |
+
+Other protections: links can only reach public addresses (checked on every redirect), AI output cannot load remote images, request bodies are capped while they arrive, and only the browser that created a session can delete it.
 
 ---
 
 ## Observability
 
-The FastAPI app is wrapped with **AgentOS** at startup:
+Session content is always stored in SQLite (`TRACE_DB_PATH`), and lifecycle state in `STATUS_DB_PATH`.
+
+**AgentOS is off by default**, because its routes can read and delete every session. With `ENABLE_AGENTOS=true` and `OS_SECURITY_KEY` set:
 
 - All five agents are registered for visibility in the [AgentOS playground UI](https://app.agno.com)
 - Agent run traces are written to SQLite (`TRACE_DB_PATH`) via the `db=` parameter injected at call time
-- Session lifecycle state (pending / complete / failed) is stored in a separate SQLite file (`SESSION_DB_PATH`)
 
 ---
 
@@ -216,12 +223,12 @@ super_tutor/
 │   ├── tests/
 │   └── requirements.txt
 │
-├── frontend/           # Next.js 14 + TypeScript + Tailwind CSS
+├── frontend/           # Next.js 16 + TypeScript + Tailwind CSS
 │   └── src/
 │       ├── app/
 │       │   ├── page.tsx                    # Landing page
 │       │   ├── create/page.tsx             # Session creation form (URL / topic / paste / upload)
-│       │   ├── loading/page.tsx            # SSE progress screen
+│       │   ├── loading/page.tsx            # Progress screen (polls the API)
 │       │   └── study/[sessionId]/page.tsx  # Study session view
 │       ├── types/session.ts                # Shared TypeScript types
 │       └── hooks/useRecentSessions.ts      # Recent sessions hook
@@ -236,7 +243,7 @@ super_tutor/
 
 ### Prerequisites
 - Python 3.11+
-- Node.js 18+
+- Node.js 20.9+
 - API key for your chosen AI provider
 - *(Optional)* Tavily API key for topic-based research sessions
 
@@ -287,7 +294,7 @@ Open `http://localhost:3000`.
 | Provider | `AGENT_PROVIDER` | Example `AGENT_MODEL` |
 |----------|------------------|-----------------------|
 | OpenAI | `openai` | `gpt-4o` |
-| Anthropic | `anthropic` | `claude-3-5-sonnet-20241022` |
+| Anthropic | `anthropic` | `claude-sonnet-5-6` |
 | Groq | `groq` | `llama-3.3-70b-versatile` |
 | OpenRouter | `openrouter` | `openai/gpt-4o` |
 
@@ -305,11 +312,29 @@ Open `http://localhost:3000`.
 | `AGENT_FALLBACK_API_KEY` | `""` | API key for fallback provider (defaults to `AGENT_API_KEY`) |
 | `AGENT_MAX_RETRIES` | `3` | Max retry attempts per agent call |
 | `TRACE_DB_PATH` | `tmp/super_tutor_traces.db` | SQLite path for AgentOS traces + workflow session state |
-| `SESSION_DB_PATH` | `tmp/super_tutor_sessions.db` | SQLite path for session lifecycle status |
+| `STATUS_DB_PATH` | `tmp/session_status.db` | SQLite path for session lifecycle status and delete tokens |
+| `AGENT_BASE_URL` | `""` | Endpoint for any other OpenAI-compatible provider (required for unknown providers) |
+| `CLIENT_IP_HEADER` | `""` | **Set this behind a proxy**, or all visitors share one rate limit. Use a header your proxy overwrites, e.g. `CF-Connecting-IP` |
+| `RATE_LIMIT_SESSIONS` / `RATE_LIMIT_UPLOAD` | `10/minute` | Per-IP limits for creating sessions |
+| `RATE_LIMIT_CHAT` / `RATE_LIMIT_TUTOR` | `30/minute` | Per-IP limits for chat messages |
+| `MAX_CONCURRENT_SESSIONS` | `20` | Sessions generating at once before new ones get HTTP 429 |
+| `ENABLE_AGENTOS` | `false` | Mount Agno's admin routes. They can read and delete **every** session |
+| `OS_SECURITY_KEY` | `""` | Bearer token for those routes; the app refuses to start with AgentOS on and no key |
 | `ALLOWED_ORIGINS` | `http://localhost:3000` | CORS origins (comma-separated or JSON array) |
 | `TAVILY_API_KEY` | *(optional)* | Required for topic-mode research and Researcher specialist |
 | `TUTOR_HISTORY_WINDOW` | `10` | Number of past Team runs included in tutor conversation context |
 | `AGNO_TELEMETRY` | *(unset)* | Set to `false` to disable Agno telemetry |
+
+---
+
+## Before you deploy
+
+1. **Keep `ENABLE_AGENTOS` off** unless you need the control plane, and set `OS_SECURITY_KEY` if you turn it on.
+2. **Put both SQLite files on a persistent disk** (`TRACE_DB_PATH`, `STATUS_DB_PATH`). On hosts with a temporary filesystem, every redeploy or restart erases all sessions.
+3. **Set `CLIENT_IP_HEADER`** to the header your host uses for the real visitor address.
+4. **Set a monthly spending limit with your AI provider.** There are no accounts, so per-IP limits are the only cap on use.
+5. **Deploy the backend and frontend together.** The upload response and the required conversation ids changed in the same release.
+6. Run one backend process. Background jobs and rate limits live in memory.
 
 ---
 

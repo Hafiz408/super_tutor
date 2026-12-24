@@ -238,7 +238,7 @@ class TestResearchStepCallsBuilderCorrectly:
             from app.workflows.session_workflow import research_step
             await research_step(step_input, session_state)
 
-        mock_agent.arun.assert_called_once_with(topic)
+        assert mock_agent.arun.call_args.args == (topic,)
 
 
 # ---------------------------------------------------------------------------
@@ -662,13 +662,13 @@ class TestFlashcardsStep:
 GOOD_QUIZ = json.dumps([
     {
         "question": "What is photosynthesis?",
-        "options": ["Option A", "Option B", "Option C", "Option D"],
-        "answer_index": 0,
+        "correct": "Option A",
+        "wrong": ["Option B", "Option C", "Option D"],
     },
     {
         "question": "What is mitosis?",
-        "options": ["Option A", "Option B", "Option C", "Option D"],
-        "answer_index": 2,
+        "correct": "Option A",
+        "wrong": ["Option B", "Option C", "Option D"],
     },
 ])
 

@@ -1,39 +1,29 @@
 """
-upload.py: POST /sessions/upload SSE endpoint for PDF/DOCX file uploads.
+POST /sessions/upload — create a session from a PDF or DOCX file.
 
-Accepts a file via multipart/form-data, validates it synchronously (before
-opening the SSE stream), extracts text via extract_document(), then runs
-the existing session workflow — emitting SSE progress events throughout.
-
-Phase 2 of Phase 12 (backend upload endpoint).
+The file is validated and read before responding, so a bad file is reported at once.
+Generation then runs in the background exactly like POST /sessions, and the client
+polls GET /sessions/{session_id}.
 """
 import asyncio
-import json
 import logging
 import uuid
-from typing import AsyncGenerator, Optional
+from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
-from sse_starlette.sse import EventSourceResponse
 from agno.db.sqlite import SqliteDb
 
-from app.extraction.document_extractor import DocumentExtractionError, extract_document
-from app.utils.session_status import create_session_status
-from app.workflows.session_workflow import run_workflow_background
-from app.dependencies import get_traces_db, limiter, ACTIVE_TASKS
 from app.config import get_settings
+from app.dependencies import get_traces_db, limiter
+from app.extraction.document_extractor import DocumentExtractionError, extract_document
+from app.models.session import TutoringType
+from app.routers.sessions import ensure_capacity, start_pipeline
 
 logger = logging.getLogger("super_tutor.upload")
 
 router = APIRouter()
 
-
 ALLOWED_EXTENSIONS = (".pdf", ".docx")
-
-
-# ---------------------------------------------------------------------------
-# POST /upload — mounted at /sessions/upload via main.py
-# ---------------------------------------------------------------------------
 
 
 @router.post("/upload")
@@ -41,43 +31,16 @@ ALLOWED_EXTENSIONS = (".pdf", ".docx")
 async def create_upload_session(
     request: Request,
     file: UploadFile = File(...),
-    tutoring_type: str = Form(...),
-    focus_prompt: Optional[str] = Form(default=None),
+    tutoring_type: TutoringType = Form(...),
+    focus_prompt: Optional[str] = Form(default=None, max_length=500),
     generate_flashcards: bool = Form(default=False),
     generate_quiz: bool = Form(default=False),
     traces_db: SqliteDb = Depends(get_traces_db),
 ):
-    """
-    Accept a PDF (or DOCX) file upload, validate it, extract text, then stream
-    session-creation progress events via Server-Sent Events.
+    """Returns {session_id, delete_token}. Errors: 400 wrong type, 413 too large, 422 unreadable, 429 busy."""
+    ensure_capacity()
+    filename = (file.filename or "upload.pdf")[:200]
 
-    Pre-stream validation:
-      - Extension check: must end with .pdf or .docx (HTTP 400 for others)
-      - Size guard: max 20 MB (HTTP 413)
-      - Extraction: scanned/image PDFs raise HTTP 422 with error_kind='scanned_pdf'
-
-    SSE events emitted after validation passes:
-      {"event": "progress", "data": {"message": "Reading your file..."}}
-      ...workflow events...
-      {"event": "complete", "data": {"session_id": "<uuid>"}}
-    or on error:
-      {"event": "error", "data": {"error_kind": "...", "message": "..."}}
-    """
-
-    # ------------------------------------------------------------------
-    # PHASE 1: Pre-stream validation (errors here return plain HTTP, not SSE)
-    # ------------------------------------------------------------------
-
-    # Step 1: Read bytes and capture filename
-    filename = file.filename or "upload.pdf"
-    file_bytes: bytes = await file.read()
-
-    logger.info(
-        "File received — filename=%s size_bytes=%d tutoring_type=%s",
-        filename, len(file_bytes), tutoring_type,
-    )
-
-    # Step 2: Extension / MIME validation — only PDF and DOCX supported via this endpoint
     if not filename.lower().endswith(ALLOWED_EXTENSIONS):
         raise HTTPException(
             status_code=400,
@@ -87,100 +50,38 @@ async def create_upload_session(
             },
         )
 
-    # Step 3: File size guard
     max_bytes = get_settings().upload_max_bytes
-    if len(file_bytes) > max_bytes:
-        limit_mb = max_bytes // (1024 * 1024)
+    if (file.size or 0) > max_bytes:
         raise HTTPException(
             status_code=413,
             detail={
                 "error_kind": "file_too_large",
-                "message": f"File exceeds the {limit_mb} MB limit. Please upload a smaller file.",
+                "message": f"File exceeds the {max_bytes // (1024 * 1024)} MB limit. Please upload a smaller file.",
             },
         )
 
-    # Step 4: Extract document (blocking — runs in thread; raises HTTP 422 for scanned PDFs)
+    file_bytes = await file.read()
     try:
         extracted, was_truncated = await asyncio.to_thread(extract_document, file_bytes, filename)
     except DocumentExtractionError as e:
-        logger.warning(
-            "Document extraction failed before SSE open — filename=%s error_kind=%s message=%s",
-            filename, e.error_kind, e.message,
-        )
+        logger.warning("Document extraction failed — error_kind=%s message=%s", e.error_kind, e.message)
         raise HTTPException(
             status_code=422,
             detail={"error_kind": e.error_kind, "message": e.message},
         )
 
-    logger.info(
-        "Document extracted — filename=%s chars=%d tutoring_type=%s",
-        filename, len(extracted), tutoring_type,
-    )
-
-    # ------------------------------------------------------------------
-    # PHASE 2: SSE stream (extraction succeeded — open stream and run workflow)
-    # ------------------------------------------------------------------
-
     session_id = str(uuid.uuid4())
-    create_session_status(session_id)
-    queue: asyncio.Queue[dict | None] = asyncio.Queue()
-
-    async def background_pipeline() -> None:
-        """Fire-and-forget coroutine: runs workflow, posts events to queue."""
-        try:
-            await queue.put(
-                {"event": "progress", "data": json.dumps({"message": "Reading your file..."})}
-            )
-            logger.debug("Workflow start — session_id=%s filename=%s", session_id, filename)
-
-            await run_workflow_background(
-                session_id=session_id,
-                session_type="upload",
-                source_content=extracted,
-                topic_description="",
-                tutoring_type=tutoring_type,
-                focus_prompt=focus_prompt or "",
-                source=filename,
-                generate_flashcards=generate_flashcards,
-                generate_quiz=generate_quiz,
-                was_truncated=was_truncated,
-                traces_db=traces_db,
-            )
-
-            logger.info("Session stored — session_id=%s", session_id)
-            await queue.put(
-                {"event": "complete", "data": json.dumps({"session_id": session_id})}
-            )
-        except Exception:
-            logger.error(
-                "Upload pipeline error — session_id=%s", session_id, exc_info=True
-            )
-            await queue.put(
-                {
-                    "event": "error",
-                    "data": json.dumps(
-                        {
-                            "error_kind": "workflow_error",
-                            "message": "An unexpected error occurred. Please try again.",
-                        }
-                    ),
-                }
-            )
-        finally:
-            await queue.put(None)  # sentinel — signals event_generator to stop
-
-    async def event_generator() -> AsyncGenerator[dict, None]:
-        """Dequeue events from background_pipeline and yield them as SSE."""
-        task = asyncio.create_task(asyncio.wait_for(background_pipeline(), timeout=3600))
-        ACTIVE_TASKS.add(task)
-        task.add_done_callback(ACTIVE_TASKS.discard)
-        try:
-            while True:
-                item = await queue.get()
-                if item is None:
-                    break
-                yield item
-        finally:
-            task.cancel()
-
-    return EventSourceResponse(event_generator())
+    logger.info("Upload accepted — session_id=%s chars=%d", session_id, len(extracted))
+    return start_pipeline(
+        session_id,
+        {
+            "document_text": extracted,
+            "source": filename,
+            "was_truncated": was_truncated,
+            "tutoring_type": tutoring_type,
+            "focus_prompt": focus_prompt,
+            "generate_flashcards": generate_flashcards,
+            "generate_quiz": generate_quiz,
+        },
+        traces_db,
+    )

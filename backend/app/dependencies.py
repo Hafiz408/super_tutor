@@ -17,11 +17,19 @@ from agno.db.sqlite import SqliteDb
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
+from app.config import get_settings
+
 # Process-wide registry of in-flight background tasks.
 # Routers add tasks here; lifespan shutdown drains them.
 ACTIVE_TASKS: set[asyncio.Task] = set()
 
-limiter = Limiter(key_func=get_remote_address)
+
+def client_ip(request: Request) -> str:
+    header = get_settings().client_ip_header
+    return (header and request.headers.get(header)) or get_remote_address(request)
+
+
+limiter = Limiter(key_func=client_ip)
 
 
 def get_traces_db(request: Request) -> SqliteDb:

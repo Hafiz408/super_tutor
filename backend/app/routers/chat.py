@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from typing import AsyncGenerator
@@ -10,6 +11,7 @@ from app.models.chat import ChatStreamRequest
 from app.agents.chat_agent import build_chat_agent
 from app.dependencies import get_traces_db, limiter
 from app.config import get_settings
+from app.utils.session_status import is_deleted, purge_if_deleted
 from app.workflows.session_workflow import build_session_workflow
 
 logger = logging.getLogger("super_tutor.chat")
@@ -20,21 +22,21 @@ router = APIRouter()
 @limiter.limit(get_settings().rate_limit_chat)
 async def chat_stream(request: Request, body: ChatStreamRequest, traces_db: SqliteDb = Depends(get_traces_db)):
     """
-    Accept: JSON body with message, tutoring_type, history (list of {role, content}), session_id.
-    Notes are loaded from SQLite session state via session_id (not accepted in the request body).
+    Accept: JSON body with message, tutoring_type, session_id, chat_reset_id.
+    Notes and conversation history are loaded from SQLite, never from the request body.
     Return: SSE stream of {"event": "token", "data": {"token": "..."}} chunks,
-            terminated by {"event": "done"}.
-
-    History is stateless — the client sends the last N turns on every request (capped at 6,
-    STATE.md decision). The backend does not store or enforce the cap.
+            terminated by {"event": "done"} or {"event": "error"}.
 
     CRITICAL: Uses agent.arun(stream=True) — a native async generator.
     Do NOT use asyncio.to_thread here (RESEARCH.md Pitfall 1: breaks streaming).
     """
+    if is_deleted(body.session_id):
+        raise HTTPException(status_code=404, detail="This session was deleted.")
+
     # Load notes from SQLite session state — authoritative source, not client-supplied.
     try:
         wf = build_session_workflow(session_id=body.session_id, session_db=traces_db)
-        session = wf.get_session(session_id=body.session_id)
+        session = await asyncio.to_thread(wf.get_session, session_id=body.session_id)
     except Exception as e:
         logger.error("Failed to load session for chat — session_id=%s error=%s", body.session_id, e, exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to load session data. Please try again.")
@@ -56,12 +58,7 @@ async def chat_stream(request: Request, body: ChatStreamRequest, traces_db: Sqli
     # Namespace the chat session_id to avoid colliding with the workflow session row.
     # agno_sessions uses session_id as primary key — sharing the same id would cause
     # the chat agent to overwrite the workflow's session_data (which holds the notes).
-    # If the client sends a chat_reset_id, append it so the agent starts a fresh DB session.
-    chat_session_id = (
-        f"chat:{body.session_id}:{body.chat_reset_id}"
-        if body.chat_reset_id
-        else f"chat:{body.session_id}"
-    )
+    chat_session_id = f"chat:{body.session_id}:{body.chat_reset_id}"
 
     agent = build_chat_agent(body.tutoring_type, notes, db=traces_db)
 
@@ -88,7 +85,7 @@ async def chat_stream(request: Request, body: ChatStreamRequest, traces_db: Sqli
                     }
 
             if run_errored:
-                logger.warning("Chat run error event received", extra={"session_id": request.session_id})
+                logger.warning("Chat run error event received", extra={"session_id": body.session_id})
                 yield {"event": "error", "data": json.dumps({"error": "Something went wrong. Please try again."})}
                 return
 
@@ -99,10 +96,12 @@ async def chat_stream(request: Request, body: ChatStreamRequest, traces_db: Sqli
                 )
             except Exception as e:
                 logger.warning("Could not set session name: %s", e)
-            logger.info("Chat stream done", extra={"session_id": request.session_id})
+            logger.info("Chat stream done", extra={"session_id": body.session_id})
             yield {"event": "done", "data": json.dumps({})}
         except Exception as e:
-            logger.error("Chat stream error: %s", e, exc_info=True, extra={"session_id": request.session_id})
+            logger.error("Chat stream error: %s", e, exc_info=True, extra={"session_id": body.session_id})
             yield {"event": "error", "data": json.dumps({"error": "Something went wrong. Please try again."})}
+        finally:
+            purge_if_deleted(traces_db, body.session_id)
 
     return EventSourceResponse(event_generator())
