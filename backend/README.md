@@ -1,6 +1,6 @@
 # Super Tutor — Backend
 
-FastAPI + [Agno](https://docs.agno.com) backend that powers the Super Tutor study session pipeline. Provides SSE-streaming endpoints for session creation, file upload, chat, and a Personal Tutor, backed by five AI agents, an Agno Team, a workflow engine, and SQLite-based tracing.
+FastAPI + [Agno](https://docs.agno.com) backend that powers the Super Tutor study session pipeline. Sessions are generated in the background and polled; chat and the Personal Tutor stream over SSE. It is backed by five AI agents, an Agno Team, a workflow engine, and SQLite-based tracing.
 
 ---
 
@@ -14,7 +14,7 @@ FastAPI + [Agno](https://docs.agno.com) backend that powers the Super Tutor stud
 | Content extraction (files) | pypdf + python-docx |
 | Web research | Tavily (via `agno.tools.tavily`) |
 | Session + trace storage | SQLite (via `agno.db.sqlite.SqliteDb`) |
-| Observability UI | AgentOS (Agno control plane) |
+| Observability UI | AgentOS (Agno control plane, off by default) |
 | Settings | pydantic-settings (`.env` file) |
 | Retry | tenacity |
 
@@ -25,7 +25,7 @@ FastAPI + [Agno](https://docs.agno.com) backend that powers the Super Tutor stud
 ```
 backend/
 ├── app/
-│   ├── main.py              # FastAPI app factory + AgentOS wrapper + rate limiter setup
+│   ├── main.py              # FastAPI app factory + optional AgentOS + rate limiter setup
 │   ├── config.py            # Settings (env-driven via pydantic-settings)
 │   ├── dependencies.py      # Shared DI: get_traces_db, limiter, ACTIVE_TASKS
 │   ├── agents/
@@ -35,19 +35,20 @@ backend/
 │   │   ├── quiz_agent.py        # QuizAgent — JSON multiple-choice quiz
 │   │   ├── research_agent.py    # ResearchAgent — Tavily web search + synthesis
 │   │   ├── tutor_team.py        # TutorTeam — 5-specialist Agno Team (route mode)
-│   │   ├── guardrails.py        # Pre/post hooks: PromptInjection, TopicRelevance, validate_team_output
+│   │   ├── guardrails.py        # Pre/post hooks: PromptInjection, TopicRelevance, validate_nonempty_output
 │   │   ├── model_factory.py     # Provider-agnostic model resolver
 │   │   └── personas.py          # Persona strings for tutoring modes
 │   ├── workflows/
-│   │   └── session_workflow.py  # Agno Workflow + Step (notes pipeline + SSE)
+│   │   └── session_workflow.py  # Agno Workflow + Step (notes, flashcards, quiz, title)
 │   ├── routers/
-│   │   ├── sessions.py          # POST /sessions, GET /sessions/{id}, POST /sessions/{id}/regenerate/{section}
+│   │   ├── sessions.py          # POST /sessions, GET + DELETE /sessions/{id}, POST /sessions/{id}/regenerate/{section}
 │   │   ├── upload.py            # POST /sessions/upload (PDF/DOCX file upload)
 │   │   ├── chat.py              # POST /chat/stream (single-agent floating chat)
 │   │   └── tutor.py             # POST /tutor/{session_id}/stream (TutorTeam SSE)
 │   ├── extraction/
 │   │   ├── chain.py                  # extract_content() orchestrator + ExtractionError
-│   │   ├── trafilatura_extractor.py  # trafilatura fetch wrapper
+│   │   ├── trafilatura_extractor.py  # HTML → markdown
+│   │   ├── safe_fetch.py             # HTTP fetch limited to public addresses, size and time
 │   │   ├── document_extractor.py     # PDF/DOCX in-memory text extraction
 │   │   └── cleaner.py                # Text normalisation shared by all extractors
 │   ├── models/
@@ -55,7 +56,7 @@ backend/
 │   │   ├── chat.py              # ChatStreamRequest Pydantic model
 │   │   └── tutor.py             # TutorStreamRequest Pydantic model
 │   └── utils/
-│       ├── session_status.py    # In-process session status store (create/update/get)
+│       ├── session_status.py    # Session status, delete tokens, data removal
 │       └── logging.py           # Structured logging helpers
 ├── tests/
 │   ├── test_sessions_router.py
@@ -170,8 +171,8 @@ flowchart LR
     Coordinator -- route --> ContentWriter
     Coordinator -- route --> Advisor
     Coordinator -- route --> Researcher
-    Explainer & QuizMaster & ContentWriter & Advisor & Researcher --> validate_team_output
-    validate_team_output --> SSE
+    Explainer & QuizMaster & ContentWriter & Advisor & Researcher --> validate_nonempty_output
+    validate_nonempty_output --> SSE
 ```
 
 | Specialist | When dispatched |
@@ -184,7 +185,7 @@ flowchart LR
 
 **Key design decisions:**
 - `session_state` seeded with `source_content` + `notes` at construction; `add_session_state_to_context=True` injects a `<session_state>` block into every specialist's system message
-- Conversation history lives at the Team level only — member agents have no `db=` parameter to avoid duplicate SQLite rows
+- Conversation history lives at the Team level only — member agents have no `db=`, and see it through `add_team_history_to_members`
 - Team session namespace: `tutor:{session_id}:{tutor_reset_id}` — separate from workflow session rows
 
 ---
@@ -193,22 +194,16 @@ flowchart LR
 
 **File:** `app/workflows/session_workflow.py`
 
-An Agno `Workflow` with a single `Step` (`notes_step`). The step executor is synchronous and runs via `asyncio.to_thread` to preserve the async SSE stream.
-
 ```mermaid
-flowchart TD
-    A[run_session_workflow called] --> B[yield: Crafting your notes...]
-    B --> C[build_session_workflow\nper-request Workflow instance]
-    C --> D["asyncio.to_thread\nworkflow.run()"]
-    D --> E[notes_step executor]
-    E --> F[build_notes_agent]
-    F --> G[agent.run]
-    G --> H{notes length\n>= 100 chars?}
-    H -- No --> I[raise RuntimeError]
-    H -- Yes --> J[write to session_state\nAgno persists to SQLite]
-    J --> K[asyncio.to_thread\n_generate_title]
-    K --> L[yield: workflow_completed\n{notes, title, sources, ...}]
+flowchart LR
+    A[research\ntopic sessions only] --> P{{in parallel}}
+    P --> N[notes\nrequired]
+    P --> F[flashcards\nif requested]
+    P --> Q[quiz\nif requested]
+    N & F & Q --> T[title]
 ```
+
+Failures in research or notes fail the session; `_user_facing_error()` turns the reason into a message the student can act on, and the details go to the log only (or to the client when `DEBUG=true`). A failed session's text is deleted.
 
 **Session state** is persisted to SQLite by Agno's `save_session()` in the finally block — this is automatic when `session_state` is mutated inside the step executor. Both `notes` and `source_content` are stored, so regenerate endpoints can reload them without requiring the client to re-send the original material.
 
@@ -220,38 +215,12 @@ flowchart TD
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/sessions` | Creates a pending session, kicks off background pipeline, returns `{session_id}` |
+| `POST` | `/sessions` | Creates a pending session, kicks off background pipeline, returns `{session_id, delete_token}` |
 | `GET` | `/sessions/{id}` | Polls session status; returns full session data when complete |
-| `POST` | `/sessions/{id}/regenerate/{section}` | Generates flashcards or quiz on demand; loads source content from SQLite |
+| `POST` | `/sessions/{id}/regenerate/{section}` | Generates flashcards or quiz on demand; returns the existing ones if already made |
+| `DELETE` | `/sessions/{id}` | Erases the session. Needs the `X-Delete-Token` header (403 without it, 409 while generating) |
 
 `_guard_session()` checks that the session exists and is complete before proceeding. Returns HTTP 404 for unknown/expired session IDs and HTTP 409 if the session is still processing.
-
-#### SSE Stream Events
-
-| Event | Payload | Description |
-|-------|---------|-------------|
-| `progress` | `{message: string}` | Step-by-step status update |
-| `warning` | `{message: string}` | Non-fatal warning (e.g. limited research content) |
-| `complete` | Full `SessionResult` | Pipeline finished — contains notes + metadata |
-| `error` | `{kind, message}` | Failure (paywall, invalid_url, empty, unreachable) |
-
-#### Session Creation Flow
-
-```mermaid
-flowchart TD
-    A[POST /sessions] --> B[store params in PENDING_STORE]
-    B --> C[return session_id]
-    C --> D[GET /sessions/id/stream]
-    D --> E{input type?}
-    E -- URL --> F[extract_content\ntrafilatura]
-    E -- Topic --> G[run_research\nResearchAgent + Tavily]
-    E -- Paste --> H[use paste_text directly]
-    F --> I[run_session_workflow\nSSE generator]
-    G --> I
-    H --> I
-    I --> J[stream progress events]
-    J --> K[stream complete event]
-```
 
 ---
 
@@ -259,17 +228,16 @@ flowchart TD
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/sessions/upload` | Accepts a PDF or DOCX file via multipart/form-data; validates, extracts text, then streams session-creation progress via SSE |
+| `POST` | `/sessions/upload` | Accepts a PDF or DOCX file via multipart/form-data; validates and extracts text, then returns `{session_id, delete_token}` and generates in the background |
 
-**Pre-stream validation** (errors return plain HTTP, not SSE):
+**Validation errors:**
 
 | Check | Error |
 |-------|-------|
 | Extension not `.pdf` or `.docx` | HTTP 400 |
 | File size > 20 MB | HTTP 413 |
+| Damaged or password-protected file | HTTP 422 with `error_kind: unreadable_file` |
 | Scanned/image-only PDF (no extractable text) | HTTP 422 with `error_kind: scanned_pdf` |
-
-After validation passes, the router streams the same SSE events as the sessions router (`progress`, `complete`, `error`).
 
 ---
 
@@ -279,10 +247,10 @@ After validation passes, the router streams the same SSE events as the sessions 
 |--------|------|-------------|
 | `POST` | `/chat/stream` | SSE token stream for a single chat turn (floating panel) |
 
-- Accepts `{message, tutoring_type, session_id, chat_reset_id?}`
+- Accepts `{message, tutoring_type, session_id, chat_reset_id}`
 - **Notes are loaded server-side from SQLite** using `session_id` — the client does not send notes
 - Builds a new `ChatAgent` per request with notes injected into the system prompt
-- `chat_reset_id`: optional field; when provided, appended to the Agno session key so the agent starts a fresh conversation history
+- `chat_reset_id`: required random id (16+ characters) per browser. It keeps conversations private between people who share a session link; a new one starts fresh
 - Streams tokens as `event: token` SSE events; terminates with `event: done`
 
 ---
@@ -296,7 +264,7 @@ After validation passes, the router streams the same SSE events as the sessions 
 - Accepts `{message, tutoring_type, session_id, tutor_reset_id}`
 - **`source_content` and `notes` are loaded from SQLite** using `session_id` (the same workflow session row written at session creation)
 - Builds a `TutorTeam` per request; session namespace: `tutor:{session_id}:{tutor_reset_id}`
-- Rate-limited at `RATE_LIMIT_TUTOR` (default 60/minute per IP) via `slowapi`
+- Rate-limited at `RATE_LIMIT_TUTOR` (default 30/minute per IP) via `slowapi`
 - Handles fallback model automatically on provider rate-limit errors
 
 #### SSE Events
@@ -317,10 +285,12 @@ After validation passes, the router streams the same SSE events as the sessions 
 
 ```mermaid
 flowchart LR
-    URL --> trafilatura["fetch_via_trafilatura"]
+    URL --> fetch["safe_fetch\npublic addresses only"]
+    fetch -- PDF --> Doc["extract_document"]
+    fetch -- HTML --> trafilatura["extract_markdown"]
     trafilatura -- text --> Clean["clean_extracted_content\nsource_type='url'"]
     Clean --> Return[return content]
-    trafilatura -- empty --> Classify["_classify_failure\npaywall / invalid_url / empty"]
+    trafilatura -- empty --> Classify["paywall / invalid_url / unreachable / empty"]
     Classify --> ExtractionError
 ```
 
@@ -346,8 +316,8 @@ flowchart LR
 
 Shared normalisation step applied after both URL and document extraction:
 
-- Normalises Unicode, collapses whitespace, strips control characters
-- `source_type='document'`: also strips residual HTML tags (common in pypdf output)
+- Normalises Unicode (NFC, so 10⁵ stays 10⁵), splits ligatures, collapses whitespace
+- `source_type='document'`: also strips known HTML tags. Other `<...>` text, such as `a < b` or `vector<int>`, is kept
 - `source_type='url'`: preserves trafilatura markdown markup
 
 ---
@@ -358,10 +328,10 @@ Shared normalisation step applied after both URL and document extraction:
 
 | Guardrail | Scope | Hook Type | Behaviour |
 |-----------|-------|-----------|-----------|
-| `PromptInjectionGuardrail` | All agents | pre-hook | Raises `InputCheckError` if injection patterns detected |
-| `validate_substantive_output` | All agents | post-hook | Raises `OutputCheckError` if response is < 20 characters |
+| `PromptInjectionGuardrail` | Chat, tutor, research | pre-hook | Raises `InputCheckError` if injection patterns detected |
+| `validate_substantive_output` | Notes, flashcards, quiz, research | post-hook | Raises `OutputCheckError` if response is < 20 characters |
 | `TopicRelevanceGuardrail` | TutorTeam | pre-hook (Team) | Uses an LLM judge to reject messages unrelated to the session topic; emits `TeamRunError` which the router converts to a `rejected` SSE event |
-| `validate_team_output` | TutorTeam | post-hook (Team) | Raises `OutputCheckError` if the full Team response is empty or < 20 characters |
+| `validate_nonempty_output` | TutorTeam | post-hook (Team) | Raises `OutputCheckError` if the reply is empty (also used by the chat agent) |
 
 ---
 
@@ -382,8 +352,10 @@ Three persona strings injected as the first line of every agent's system prompt:
 | Key | Tone |
 |-----|------|
 | `micro_learning` | Concise, bullet-driven, under 2 sentences per point |
-| `teaching_a_kid` | Simple words, everyday analogies, encouraging |
+| `teaching_a_kid` | Shown as "Plain & Simple": everyday words for a child or an adult beginner |
 | `advanced` | Graduate-level, precise terminology, nuance and caveats |
+
+`NOTES_SCOPE` sets how much of the source each style keeps: short for the first two, everything for `advanced`.
 
 ---
 
@@ -401,7 +373,14 @@ All settings are read from `.env` via `pydantic-settings`:
 | `AGENT_FALLBACK_API_KEY` | `""` | API key for fallback provider (defaults to `AGENT_API_KEY`) |
 | `AGENT_MAX_RETRIES` | `3` | Max retry attempts per agent call |
 | `TRACE_DB_PATH` | `tmp/super_tutor_traces.db` | SQLite path for agent traces + workflow session state |
-| `SESSION_DB_PATH` | `tmp/super_tutor_sessions.db` | SQLite path for session lifecycle status |
+| `STATUS_DB_PATH` | `tmp/session_status.db` | SQLite path for session lifecycle status and delete tokens |
+| `AGENT_BASE_URL` | `""` | Endpoint for any other OpenAI-compatible provider (required for unknown providers) |
+| `CLIENT_IP_HEADER` | `""` | **Set this behind a proxy**, or all visitors share one rate limit. Use a header your proxy overwrites, e.g. `CF-Connecting-IP` |
+| `RATE_LIMIT_SESSIONS` / `RATE_LIMIT_UPLOAD` | `10/minute` | Per-IP limits for creating sessions |
+| `RATE_LIMIT_CHAT` / `RATE_LIMIT_TUTOR` | `30/minute` | Per-IP limits for chat messages |
+| `MAX_CONCURRENT_SESSIONS` | `20` | Sessions generating at once before new ones get HTTP 429 |
+| `ENABLE_AGENTOS` | `false` | Mount Agno's admin routes. They can read and delete **every** session |
+| `OS_SECURITY_KEY` | `""` | Bearer token for those routes; the app refuses to start with AgentOS on and no key |
 | `ALLOWED_ORIGINS` | `http://localhost:3000` | CORS origins (comma-separated or JSON array) |
 | `TAVILY_API_KEY` | *(optional)* | Required for topic-mode research and TutorTeam Researcher specialist |
 | `TUTOR_HISTORY_WINDOW` | `10` | Past Team runs included in tutor conversation context |
@@ -411,11 +390,11 @@ All settings are read from `.env` via `pydantic-settings`:
 
 ## Observability
 
-The app is wrapped with `AgentOS` at startup (`_wrap_with_agentos` in `main.py`):
+Off by default. With `ENABLE_AGENTOS=true` and `OS_SECURITY_KEY` set, the app is wrapped with `AgentOS` (`_wrap_with_agentos` in `main.py`):
 
 - All five agents are registered for visibility in the **AgentOS playground UI** at `https://app.agno.com`
 - Agent run traces are written to SQLite (`TRACE_DB_PATH`) via the `db=` parameter injected at call time
-- Session workflow state is persisted separately to `SESSION_DB_PATH`
+- Session status is stored separately in `STATUS_DB_PATH`
 
 ---
 

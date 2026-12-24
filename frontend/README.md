@@ -49,7 +49,7 @@ frontend/src/
 
 - Displays a hero section with a CTA to `/create`
 - Shows three tutoring mode feature cards
-- Lists up to 5 recent sessions from `localStorage` (via `useRecentSessions`)
+- Lists up to 50 sessions from `localStorage` (via `useRecentSessions`)
 - Removing a session asks for a second press. If this browser created it (it holds a `delete_token`), the session is also deleted from the server via `DELETE /sessions/{id}` with `X-Delete-Token`; otherwise it is only removed from this device
 
 ---
@@ -175,9 +175,10 @@ There is no global state library. State lives in:
 | `localStorage: chat:{id}` | Floating chat history array (display only) | Until cleared by browser / user |
 | `localStorage: tutor_history:{id}` | Tutor tab conversation history | Until cleared by browser / user |
 | `localStorage: tutor_reset_id:{id}` | Active `tutor_reset_id` for conversation namespacing | Until cleared by browser / user |
+| `localStorage: quiz_progress:{id}` | Answers and position in the quiz | Until the session is removed |
 | `localStorage: delete_token:{id}` | Token required to delete the session from the server | Until the session is removed; kept on eviction |
 | `sessionStorage: create_draft` | Last submitted create form, for "Try again" | Until the session completes or the tab closes |
-| `localStorage: super_tutor_recent_sessions` | Last 5 session stubs | Managed by `useRecentSessions` hook |
+| `localStorage: super_tutor_recent_sessions` | Last 50 session stubs | Managed by `useRecentSessions` hook |
 | React `useState` | UI-only state (active tab, quiz phase, chat open, tutor streaming) | Page lifetime |
 
 ### useRecentSessions Hook
