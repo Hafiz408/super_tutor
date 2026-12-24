@@ -332,7 +332,10 @@ async def regenerate_section(request: Request, session_id: SessionId, section: s
     _guard_session(session_id)
 
     async with _lock(session_id, section):  # a second click waits, then gets the first one's result
-        return await _generate_section(session_id, section, body.tutoring_type, traces_db)
+        try:
+            return await _generate_section(session_id, section, body.tutoring_type, traces_db)
+        finally:  # on every exit: the AI run may have saved a row after the session was deleted
+            purge_if_deleted(traces_db, session_id)
 
 
 async def _generate_section(session_id: str, section: str, tutoring_type: str, traces_db: SqliteDb) -> dict:
@@ -379,11 +382,9 @@ async def _generate_section(session_id: str, section: str, tutoring_type: str, t
     async with _lock(session_id, "save"):
         latest = await asyncio.to_thread(wf.get_session, session_id=session_id)
         if latest is None:
-            purge_if_deleted(traces_db, session_id)
             raise HTTPException(status_code=404, detail="This session was deleted.")
         latest.session_data["session_state"][section] = new_items
         await wf.asave_session(session=latest)
-    purge_if_deleted(traces_db, session_id)
     logger.info(
         "Generation complete — session_id=%s section=%s count=%d",
         session_id, section, len(new_items),

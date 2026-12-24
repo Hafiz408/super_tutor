@@ -358,3 +358,19 @@ def test_deleted_session_refuses_new_messages(stores):
     assert _app(chat.router, "/chat", stores).post("/chat/stream", json=body).status_code == 404
     assert _app(tutor.router, "/tutor", stores).post("/tutor/s1/stream", json=body).status_code == 404
     assert _app(sessions.router, "/sessions", stores).get("/sessions/s1").status_code == 404
+
+
+def test_failed_generation_after_delete_leaves_nothing_behind(stores):
+    session_status.create_session_status("s1")
+
+    async def quiz_step(_, state):
+        _insert(stores, "quiz:s1")
+        session_status.mark_session_deleted("s1")
+
+    with (
+        patch.object(sessions, "_guard_session"),
+        patch.object(sessions, "build_session_workflow", return_value=_workflow()),
+        patch.object(sessions, "quiz_step", quiz_step),
+    ):
+        r = _app(sessions.router, "/sessions", stores).post("/sessions/s1/regenerate/quiz", json={"tutoring_type": "advanced"})
+    assert r.status_code == 500 and _ids(stores) == set()
