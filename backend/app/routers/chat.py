@@ -11,7 +11,7 @@ from app.models.chat import ChatStreamRequest
 from app.agents.chat_agent import build_chat_agent
 from app.dependencies import get_traces_db, limiter
 from app.config import get_settings
-from app.utils.session_status import purge_if_deleted
+from app.utils.session_status import get_session_status, purge_if_deleted
 from app.workflows.session_workflow import build_session_workflow
 
 logger = logging.getLogger("super_tutor.chat")
@@ -66,6 +66,8 @@ async def chat_stream(request: Request, body: ChatStreamRequest, traces_db: Sqli
 
     session_title = session_state.get("title") or body.message
 
+    existed = get_session_status(body.session_id) is not None
+
     async def event_generator() -> AsyncGenerator[dict, None]:
         try:
             run_errored = False
@@ -99,6 +101,6 @@ async def chat_stream(request: Request, body: ChatStreamRequest, traces_db: Sqli
             logger.error("Chat stream error: %s", e, exc_info=True, extra={"session_id": body.session_id})
             yield {"event": "error", "data": json.dumps({"error": "Something went wrong. Please try again."})}
         finally:
-            purge_if_deleted(traces_db, body.session_id)
+            purge_if_deleted(traces_db, body.session_id, existed)
 
     return EventSourceResponse(event_generator())

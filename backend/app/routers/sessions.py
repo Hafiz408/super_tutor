@@ -379,11 +379,11 @@ async def _generate_section(session_id: str, section: str, tutoring_type: str, t
     async with _lock(session_id, "save"):
         latest = await asyncio.to_thread(wf.get_session, session_id=session_id)
         if latest is None:
-            purge_if_deleted(traces_db, session_id)
+            purge_if_deleted(traces_db, session_id, existed=True)
             raise HTTPException(status_code=404, detail="This session was deleted.")
         latest.session_data["session_state"][section] = new_items
         await wf.asave_session(session=latest)
-    purge_if_deleted(traces_db, session_id)
+    purge_if_deleted(traces_db, session_id, existed=True)
     logger.info(
         "Generation complete — session_id=%s section=%s count=%d",
         session_id, section, len(new_items),

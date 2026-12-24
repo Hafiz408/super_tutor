@@ -172,7 +172,11 @@ def delete_session_rows(traces_db: SqliteDb, session_id: str) -> None:
         )
 
 
-def purge_if_deleted(traces_db: SqliteDb, session_id: str) -> None:
-    """Call after an AI run: it saves its row at the end, even if the session was deleted meanwhile."""
-    if get_session_status(session_id) is None:
+def purge_if_deleted(traces_db: SqliteDb, session_id: str, existed: bool) -> None:
+    """Call after an AI run: it saves its row at the end, even if the session was deleted meanwhile.
+
+    `existed` is whether the status row was there when the run began. Without it, losing the
+    status database would make every chat message look like a deletion and erase the session.
+    """
+    if existed and get_session_status(session_id) is None:
         delete_session_rows(traces_db, session_id)

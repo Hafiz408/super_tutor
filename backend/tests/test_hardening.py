@@ -237,8 +237,8 @@ def test_row_written_after_delete_is_purged(stores):
     _insert(stores, "chat:gone:abc")
     session_status.create_session_status("kept")
     _insert(stores, "chat:kept:abc")
-    session_status.purge_if_deleted(stores, "gone")
-    session_status.purge_if_deleted(stores, "kept")
+    session_status.purge_if_deleted(stores, "gone", existed=True)
+    session_status.purge_if_deleted(stores, "kept", existed=True)
     assert _ids(stores) == {"chat:kept:abc"}
 
 
@@ -323,3 +323,27 @@ def test_questions_the_checker_disputes_are_dropped(reply, kept):
     with patch.object(sw, "build_quiz_checker", return_value=SimpleNamespace(arun=arun)):
         out = asyncio.run(sw._drop_disputed(quiz, "material", "s", None))
     assert [int(q["question"]) for q in out] == kept
+
+
+@pytest.mark.parametrize("deleted_midway,rows", [(False, {"s1", "chat:s1:x"}), (True, set())])
+def test_chat_erases_a_session_only_if_it_was_deleted_meanwhile(stores, deleted_midway, rows):
+    """A lost status database must not make a chat message destroy the session."""
+    for row in ("s1", "chat:s1:x"):
+        _insert(stores, row)
+    if deleted_midway:
+        session_status.create_session_status("s1")
+
+    async def arun(*a, **k):
+        if deleted_midway:
+            session_status.delete_session_status("s1")
+        yield SimpleNamespace(event="RunContent", content="ok")
+
+    async def rename(**k): ...
+
+    with (
+        patch("app.routers.chat.build_session_workflow", return_value=_workflow()),
+        patch("app.routers.chat.build_chat_agent", return_value=SimpleNamespace(arun=arun, aset_session_name=rename)),
+    ):
+        _app(chat.router, "/chat", stores).post("/chat/stream", json={
+            "message": "hi", "session_id": "s1", "chat_reset_id": "a" * 32, "tutoring_type": "advanced"})
+    assert _ids(stores) == rows

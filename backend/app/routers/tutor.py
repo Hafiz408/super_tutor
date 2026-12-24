@@ -13,7 +13,7 @@ from app.agents.tutor_team import build_tutor_team, is_rate_limit_error, TUTOR_T
 from app.agents.model_factory import get_fallback_model
 from app.dependencies import get_traces_db, limiter
 from app.config import get_settings
-from app.utils.session_status import purge_if_deleted
+from app.utils.session_status import get_session_status, purge_if_deleted
 from app.workflows.session_workflow import build_session_workflow
 
 logger = logging.getLogger("super_tutor.tutor")
@@ -130,6 +130,8 @@ async def tutor_stream(
                 raise InputCheckError("Message is not related to the session topic.")
             raise RuntimeError(err_str or "team_run_error")
 
+    existed = get_session_status(session_id) is not None
+
     async def event_generator() -> AsyncGenerator[dict, None]:
         yield {"event": "stream_start", "data": json.dumps({})}
         try:
@@ -164,6 +166,6 @@ async def tutor_stream(
             )
             yield {"event": "error", "data": json.dumps({"error": message})}
         finally:
-            purge_if_deleted(traces_db, session_id)
+            purge_if_deleted(traces_db, session_id, existed)
 
     return EventSourceResponse(event_generator())
